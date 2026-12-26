@@ -1,0 +1,99 @@
+import { beforeEach, describe, expect, test, vi } from 'vitest'
+
+const fsWrites: { path: string; data: string }[] = []
+vi.mock('@capacitor/filesystem', () => ({
+  Directory: { Data: 'DATA' },
+  Filesystem: {
+    writeFile: vi.fn(async (opts: { path: string; data: string }) => {
+      fsWrites.push({ path: opts.path, data: opts.data })
+      return { uri: 'file:///' + opts.path }
+    }),
+    readFile: vi.fn(),
+  },
+}))
+
+const prefStore = new Map<string, string>()
+let prefSetCount = 0
+vi.mock('@capacitor/preferences', () => ({
+  Preferences: {
+    get: vi.fn(async ({ key }: { key: string }) => ({ value: prefStore.get(key) ?? null })),
+    set: vi.fn(async ({ key, value }: { key: string; value: string }) => {
+      prefSetCount++
+      prefStore.set(key, value)
+    }),
+  },
+}))
+
+import { downloadBook } from '../src/download'
+import { flushProgressSave, upsertProgress } from '../src/store'
+
+const entry = {
+  id: 'urn:uuid:aaa',
+  title: '測試小說',
+  authors: ['作者甲'],
+  downloadUrl: 'https://example.test/book.epub',
+}
+const creds = { username: 'u', password: 'p' }
+
+function stubFetch(bytes: Uint8Array, ok = true, status = 200) {
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async () => ({
+      ok,
+      status,
+      statusText: ok ? 'OK' : 'Unauthorized',
+      arrayBuffer: async () => bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength),
+    })),
+  )
+}
+
+beforeEach(() => {
+  fsWrites.length = 0
+  prefStore.clear()
+  prefSetCount = 0
+  vi.unstubAllGlobals()
+  vi.useRealTimers()
+})
+
+describe('downloadBook', () => {
+  test('rejects an HTML error page instead of saving it as EPUB', async () => {
+    stubFetch(new TextEncoder().encode('<html><body>login</body></html>'))
+    await expect(downloadBook(entry, creds)).rejects.toThrow(/not an EPUB/)
+    expect(fsWrites).toHaveLength(0)
+  })
+
+  test('rejects on HTTP error status', async () => {
+    stubFetch(new Uint8Array([0x50, 0x4b, 3, 4]), false, 401)
+    await expect(downloadBook(entry, creds)).rejects.toThrow(/401/)
+    expect(fsWrites).toHaveLength(0)
+  })
+
+  test('saves a ZIP-magic payload and returns a book record', async () => {
+    stubFetch(new Uint8Array([0x50, 0x4b, 3, 4, 1, 2, 3]))
+    const rec = await downloadBook(entry, creds)
+    expect(rec.id).toBe('urn:uuid:aaa')
+    expect(rec.title).toBe('測試小說')
+    expect(rec.filePath).toBe('books/urn_uuid_aaa.epub')
+    expect(fsWrites).toHaveLength(1)
+    expect(atob(fsWrites[0].data)).toContain('PK')
+  })
+})
+
+describe('upsertProgress', () => {
+  test('debounces rapid saves into one write with the latest CFI', async () => {
+    vi.useFakeTimers()
+    void upsertProgress('b1', 'epubcfi(/6/2)', 0.1)
+    void upsertProgress('b1', 'epubcfi(/6/4)', 0.2)
+    await vi.advanceTimersByTimeAsync(600)
+    expect(prefSetCount).toBe(1)
+    const books = JSON.parse(prefStore.get('books') ?? '[]')
+    expect(books).toEqual([{ id: 'b1', cfi: 'epubcfi(/6/4)', fraction: 0.2 }])
+  })
+
+  test('flushProgressSave writes immediately', async () => {
+    void upsertProgress('b2', 'epubcfi(/6/8)', 0.5)
+    await flushProgressSave()
+    const books = JSON.parse(prefStore.get('books') ?? '[]')
+    expect(books[0].cfi).toBe('epubcfi(/6/8)')
+  })
+})
