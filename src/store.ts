@@ -15,6 +15,36 @@ export interface BookRecord {
   fraction?: number
 }
 
+export type ReaderTheme = 'paper' | 'sepia' | 'night'
+
+export interface ReaderPrefs {
+  vertical: boolean
+  fontFamily: string
+  fontSize: number
+  theme: ReaderTheme
+  invertVolumeKeys: boolean
+}
+
+export const DEFAULT_READER_PREFS: ReaderPrefs = {
+  vertical: true,
+  fontFamily: 'Noto Serif TC',
+  fontSize: 20,
+  theme: 'paper',
+  invertVolumeKeys: false,
+}
+
+const READER_PREFS_KEY = 'readerPrefs'
+
+export async function loadReaderPrefs(): Promise<ReaderPrefs> {
+  const { value } = await Preferences.get({ key: READER_PREFS_KEY })
+  if (!value) return { ...DEFAULT_READER_PREFS }
+  return { ...DEFAULT_READER_PREFS, ...(JSON.parse(value) as Partial<ReaderPrefs>) }
+}
+
+export async function saveReaderPrefs(p: ReaderPrefs): Promise<void> {
+  await Preferences.set({ key: READER_PREFS_KEY, value: JSON.stringify(p) })
+}
+
 const SETTINGS_KEY = 'settings'
 const BOOKS_KEY = 'books'
 

@@ -1,0 +1,34 @@
+import { describe, expect, test } from 'vitest'
+import { buildBookCss, type ReaderPrefs } from '../src/reader'
+
+const base: ReaderPrefs = {
+  vertical: true,
+  fontFamily: 'Noto Serif TC',
+  fontSize: 20,
+  theme: 'paper',
+  invertVolumeKeys: false,
+}
+
+describe('buildBookCss', () => {
+  test('vertical mode emits vertical-rl with mixed orientation', () => {
+    const css = buildBookCss(base)
+    expect(css).toContain('writing-mode: vertical-rl')
+    expect(css).toContain('text-orientation: mixed')
+  })
+
+  test('horizontal mode emits horizontal-tb', () => {
+    expect(buildBookCss({ ...base, vertical: false })).toContain('writing-mode: horizontal-tb')
+  })
+
+  test('embeds chosen font family and size, and night theme colors', () => {
+    const css = buildBookCss({ ...base, fontFamily: 'LXGW WenKai TC', fontSize: 24, theme: 'night' })
+    expect(css).toContain('"LXGW WenKai TC"')
+    expect(css).toContain('font-size: 24px')
+    expect(css).toContain('background: #1c1a17')
+    expect(css).toContain('color: #ddd6c9')
+  })
+
+  test('never uses a universal font-family selector (protects embedded-font books)', () => {
+    expect(buildBookCss(base)).not.toMatch(/\*\s*\{[^}]*font-family/)
+  })
+})
