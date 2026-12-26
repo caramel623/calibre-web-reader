@@ -1,0 +1,40 @@
+import { readFileSync } from 'node:fs'
+import { describe, expect, test } from 'vitest'
+import { parseOpdsFeed } from '../src/opds'
+
+const xml = readFileSync('tests/fixtures/opds-feed.xml', 'utf8')
+
+describe('parseOpdsFeed', () => {
+  const feed = parseOpdsFeed(xml)
+
+  test('parses feed title and navigation links', () => {
+    expect(feed.title).toBe('測試書庫')
+    expect(feed.nextUrl).toBe('/opds?page=2')
+    expect(feed.searchUrl).toBe('/opds/search?q={searchTerms}')
+  })
+
+  test('parses a full entry with cover and download link', () => {
+    expect(feed.entries[0]).toEqual({
+      id: 'urn:uuid:aaa',
+      title: '測試小說 第一卷',
+      authors: ['作者甲'],
+      coverUrl: '/opds/cover/1',
+      downloadUrl: '/opds/download/1',
+    })
+  })
+
+  test('falls back to a stable URL-hash id when <id> is missing', () => {
+    const e = feed.entries[1]
+    expect(e.title).toBe('無ID的書')
+    expect(e.authors).toEqual(['作者乙', '作者丙'])
+    expect(e.coverUrl).toBeUndefined()
+    expect(e.id).not.toBe('') 
+    expect(parseOpdsFeed(xml).entries[1].id).toBe(e.id)
+    expect(e.id).not.toBe(feed.entries[0].id)
+  })
+
+  test('keeps entries without a download link', () => {
+    expect(feed.entries[2].id).toBe('urn:uuid:ccc')
+    expect(feed.entries[2].downloadUrl).toBeUndefined()
+  })
+})

@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom" xmlns:opds="http://opds-spec.org/2010/catalog">
+  <id>urn:opds:root</id>
+  <title>測試書庫</title>
+  <link rel="next" type="application/atom+xml;profile=opds-catalog" href="/opds?page=2" />
+  <link rel="search" type="application/opds.description+xml" href="/opds/search?q={searchTerms}" />
+  <entry>
+    <id>urn:uuid:aaa</id>
+    <title>測試小說 第一卷</title>
+    <author><name>作者甲</name></author>
+    <link rel="http://opds-spec.org/image/thumbnail" type="image/jpeg" href="/opds/cover/1" />
+    <link rel="http://opds-spec.org/acquisition" type="application/epub+zip" href="/opds/download/1" />
+  </entry>
+  <entry>
+    <title>無ID的書</title>
+    <author><name>作者乙</name></author>
+    <author><name>作者丙</name></author>
+    <link rel="http://opds-spec.org/acquisition" type="application/epub+zip" href="https://example.test/opds/download/2" />
+  </entry>
+  <entry>
+    <id>urn:uuid:ccc</id>
+    <title>沒有下載連結的條目</title>
+    <author><name>作者丁</name></author>
+  </entry>
+</feed>
