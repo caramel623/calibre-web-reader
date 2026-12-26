@@ -1,6 +1,33 @@
+import { CapacitorHttp } from '@capacitor/core'
 import { Directory, Filesystem } from '@capacitor/filesystem'
 import { basicAuthHeader, type Credentials, type OpdsEntry } from './opds'
 import { upsertBook, type BookRecord } from './store'
+
+export async function dataToBytes(data: unknown): Promise<Uint8Array<ArrayBuffer>> {
+  const tag = Object.prototype.toString.call(data)
+  if (tag === '[object Blob]') return new Uint8Array(await (data as Blob).arrayBuffer())
+  if (ArrayBuffer.isView(data))
+    return new Uint8Array(data.buffer, data.byteOffset, data.byteLength).slice()
+  if (tag === '[object ArrayBuffer]') return new Uint8Array(data as ArrayBuffer)
+  if (typeof data === 'string') {
+    const bin = atob(data)
+    const bytes = new Uint8Array(bin.length)
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i)
+    return bytes
+  }
+  throw new Error('Unexpected HTTP response data')
+}
+
+export async function fetchBlobWithAuth(url: string, creds: Credentials): Promise<Blob> {
+  const res = await CapacitorHttp.get({
+    url,
+    headers: { Authorization: basicAuthHeader(creds) },
+    responseType: 'blob',
+  })
+  if (res.status < 200 || res.status >= 300) throw new Error(`Download failed: ${res.status}`)
+  const bytes = await dataToBytes(res.data)
+  return new Blob([bytes], { type: 'application/octet-stream' })
+}
 
 export function bookFilePath(id: string): string {
   return 'books/' + id.replace(/[^A-Za-z0-9._-]/g, '_') + '.epub'
@@ -17,11 +44,8 @@ function bytesToBase64(bytes: Uint8Array): string {
 
 export async function downloadBook(entry: OpdsEntry, creds: Credentials): Promise<BookRecord> {
   if (!entry.downloadUrl) throw new Error('Entry has no download link')
-  const res = await fetch(entry.downloadUrl, {
-    headers: { Authorization: basicAuthHeader(creds) },
-  })
-  if (!res.ok) throw new Error(`Download failed: ${res.status} ${res.statusText}`)
-  const bytes = new Uint8Array(await res.arrayBuffer())
+  const blob = await fetchBlobWithAuth(entry.downloadUrl, creds)
+  const bytes = new Uint8Array(await blob.arrayBuffer())
   const isZip = bytes[0] === 0x50 && bytes[1] === 0x4b && bytes[2] === 0x03 && bytes[3] === 0x04
   if (!isZip) throw new Error('Downloaded data is not an EPUB (bad signature)')
   const filePath = bookFilePath(entry.id)

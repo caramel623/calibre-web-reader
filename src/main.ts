@@ -1,7 +1,7 @@
 import './style.css'
 import './fonts.css'
-import { downloadBook, readBookBlob } from './download'
-import { basicAuthHeader, fetchOpds, type Credentials, type OpdsEntry, type OpdsFeed } from './opds'
+import { downloadBook, fetchBlobWithAuth, readBookBlob } from './download'
+import { fetchOpds, type Credentials, type OpdsEntry, type OpdsFeed } from './opds'
 import { openBook, type ReaderHandle, type ReaderPrefs } from './reader'
 import { bindVolumeKeys, setVolumeKeysEnabled } from './volume'
 import {
@@ -160,11 +160,8 @@ function resolveUrl(href: string, base: string): string {
 async function loadCovers(creds: Credentials, base: string) {
   for (const img of app.querySelectorAll<HTMLImageElement>('img[data-cover]')) {
     try {
-      const res = await fetch(resolveUrl(img.dataset.cover!, base), {
-        headers: { Authorization: basicAuthHeader(creds) },
-      })
-      if (!res.ok) throw new Error(String(res.status))
-      img.src = URL.createObjectURL(await res.blob())
+      const blob = await fetchBlobWithAuth(resolveUrl(img.dataset.cover!, base), creds)
+      img.src = URL.createObjectURL(blob)
     } catch {
       img.removeAttribute('data-cover')
     }

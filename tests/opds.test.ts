@@ -1,6 +1,15 @@
 import { readFileSync } from 'node:fs'
 import { describe, expect, test } from 'vitest'
-import { parseOpdsFeed } from '../src/opds'
+import { basicAuthHeader, parseOpdsFeed } from '../src/opds'
+
+describe('basicAuthHeader', () => {
+  test('encodes CJK credentials as UTF-8 instead of throwing', () => {
+    const header = basicAuthHeader({ username: '使用者', password: '密碼123' })
+    const bytes = Uint8Array.from(atob(header.replace('Basic ', '')).split('').map((c) => c.charCodeAt(0)))
+    const decoded = new TextDecoder().decode(bytes)
+    expect(decoded).toBe('使用者:密碼123')
+  })
+})
 
 const xml = readFileSync('tests/fixtures/opds-feed.xml', 'utf8')
 

@@ -1,3 +1,5 @@
+import { CapacitorHttp } from '@capacitor/core'
+
 export interface OpdsEntry {
   id: string
   title: string
@@ -75,11 +77,21 @@ export function parseOpdsFeed(xml: string): OpdsFeed {
 }
 
 export function basicAuthHeader(creds: Credentials): string {
-  return 'Basic ' + btoa(`${creds.username}:${creds.password}`)
+  const bytes = new TextEncoder().encode(`${creds.username}:${creds.password}`)
+  let bin = ''
+  for (const b of bytes) bin += String.fromCharCode(b)
+  return 'Basic ' + btoa(bin)
 }
 
 export async function fetchOpds(url: string, creds: Credentials): Promise<OpdsFeed> {
-  const res = await fetch(url, { headers: { Authorization: basicAuthHeader(creds) } })
-  if (!res.ok) throw new Error(`OPDS request failed: ${res.status} ${res.statusText}`)
-  return parseOpdsFeed(await res.text())
+  // Native HTTP (CapacitorHttp) bypasses WebView CORS: Calibre-Web does not
+  // answer CORS preflights, and every request carries an Authorization header.
+  const res = await CapacitorHttp.get({
+    url,
+    headers: { Authorization: basicAuthHeader(creds) },
+    responseType: 'text',
+  })
+  if (res.status < 200 || res.status >= 300)
+    throw new Error(`OPDS request failed: ${res.status}`)
+  return parseOpdsFeed(typeof res.data === 'string' ? res.data : String(res.data ?? ''))
 }

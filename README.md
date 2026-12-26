@@ -50,7 +50,7 @@ tests/            單元測試（Vitest）
 ## 注意事項
 
 - `testbook/`（本機驗證用 EPUB）已列入 `.gitignore`，不會進入 Repo。
-- 需要裝置 WebView 具備現代瀏覽器核心（Chrome 90+ 對應的 JS 能力）；過舊且無法更新 WebView 的裝置可能無法啟動閱讀器。
+- 需要裝置 WebView 具備現代瀏覽器核心（Chrome 97+ 對應的 JS 能力，foliate-js 使用 `findLastIndex` 等 API）；過舊且無法更新 WebView 的裝置可能無法啟動閱讀器。
 - Google Fonts 需首次連網載入，離線時內文自動退回系統字型。
 
 ## License

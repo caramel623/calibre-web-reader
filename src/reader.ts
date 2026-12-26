@@ -10,9 +10,12 @@ const THEMES: Record<ReaderTheme, { bg: string; fg: string }> = {
   night: { bg: '#1c1a17', fg: '#ddd6c9' },
 }
 
+const FONT_IMPORT =
+  "@import url('https://fonts.googleapis.com/css2?family=LXGW+WenKai+TC&family=Noto+Sans+TC:wght@400;600&family=Noto+Serif+TC:wght@400;600&display=swap');"
+
 export function buildBookCss(prefs: ReaderPrefs): string {
   const t = THEMES[prefs.theme]
-  return `
+  return `${FONT_IMPORT}
 body {
   writing-mode: ${prefs.vertical ? 'vertical-rl' : 'horizontal-tb'};
   text-orientation: mixed;

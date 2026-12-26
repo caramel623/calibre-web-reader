@@ -28,6 +28,14 @@ describe('buildBookCss', () => {
     expect(css).toContain('color: #ddd6c9')
   })
 
+  test('imports Google Fonts in the injected stylesheet (book iframes cannot see host page fonts)', () => {
+    const css = buildBookCss(base)
+    expect(css.trimStart().startsWith('@import')).toBe(true)
+    expect(css).toContain('fonts.googleapis.com/css2')
+    expect(css).toContain('Noto+Serif+TC')
+    expect(css).toContain('LXGW+WenKai+TC')
+  })
+
   test('never uses a universal font-family selector (protects embedded-font books)', () => {
     expect(buildBookCss(base)).not.toMatch(/\*\s*\{[^}]*font-family/)
   })

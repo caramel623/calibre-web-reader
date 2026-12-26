@@ -1,5 +1,10 @@
 import { beforeEach, describe, expect, test, vi } from 'vitest'
 
+const httpGet = vi.hoisted(() => vi.fn())
+vi.mock('@capacitor/core', () => ({
+  CapacitorHttp: { get: httpGet },
+}))
+
 const fsWrites: { path: string; data: string }[] = []
 vi.mock('@capacitor/filesystem', () => ({
   Directory: { Data: 'DATA' },
@@ -36,22 +41,19 @@ const entry = {
 const creds = { username: 'u', password: 'p' }
 
 function stubFetch(bytes: Uint8Array, ok = true, status = 200) {
-  vi.stubGlobal(
-    'fetch',
-    vi.fn(async () => ({
-      ok,
-      status,
-      statusText: ok ? 'OK' : 'Unauthorized',
-      arrayBuffer: async () => bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength),
-    })),
-  )
+  httpGet.mockResolvedValue({
+    status: ok ? status : status,
+    data: bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength),
+    headers: {},
+    url: 'https://example.test/book.epub',
+  })
 }
 
 beforeEach(() => {
   fsWrites.length = 0
   prefStore.clear()
   prefSetCount = 0
-  vi.unstubAllGlobals()
+  httpGet.mockReset()
   vi.useRealTimers()
 })
 
