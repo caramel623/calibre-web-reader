@@ -2,6 +2,7 @@ import './style.css'
 import './fonts.css'
 import { fetchOpds } from './opds'
 import { openBook, type ReaderHandle, type ReaderPrefs } from './reader'
+import { bindVolumeKeys, setVolumeKeysEnabled } from './volume'
 import {
   flushProgressSave,
   getBook,
@@ -86,11 +87,17 @@ async function showReader(blob: Blob, bookId: string) {
     (cfi, fraction) => void upsertProgress(bookId, cfi, fraction),
     { onToggleToolbar: toggleBar },
   )
+  await bindVolumeKeys({
+    isInverted: () => currentPrefs?.invertVolumeKeys ?? false,
+    onPage: (turn) => void (turn === 'prev' ? currentReader?.prev() : currentReader?.next()),
+  })
+  await setVolumeKeysEnabled(true)
 
   const on = (id: string, fn: () => void | Promise<void>) =>
     app.querySelector(id)?.addEventListener('click', () => void fn())
 
   on('#btn-back', async () => {
+    await setVolumeKeysEnabled(false)
     await flushProgressSave()
     currentReader?.destroy()
     currentReader = null
