@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Calibre Reader</string>
+    <string name="title_activity_main">Calibre Reader</string>
+    <string name="package_name">uk.caramel623.calibrewebreader</string>
+    <string name="custom_url_scheme">uk.caramel623.calibrewebreader</string>
+</resources>
