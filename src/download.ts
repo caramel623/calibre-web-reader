@@ -35,6 +35,7 @@ export async function downloadBook(entry: OpdsEntry, creds: Credentials): Promis
     title: entry.title,
     authors: entry.authors,
     filePath,
+    coverUrl: entry.coverUrl,
   }
   await upsertBook(record)
   return record

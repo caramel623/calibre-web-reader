@@ -1,11 +1,13 @@
 import './style.css'
 import './fonts.css'
-import { fetchOpds } from './opds'
+import { downloadBook, readBookBlob } from './download'
+import { basicAuthHeader, fetchOpds, type Credentials, type OpdsEntry, type OpdsFeed } from './opds'
 import { openBook, type ReaderHandle, type ReaderPrefs } from './reader'
 import { bindVolumeKeys, setVolumeKeysEnabled } from './volume'
 import {
   flushProgressSave,
   getBook,
+  getBooks,
   loadReaderPrefs,
   loadSettings,
   saveReaderPrefs,
@@ -101,7 +103,7 @@ async function showReader(blob: Blob, bookId: string) {
     await flushProgressSave()
     currentReader?.destroy()
     currentReader = null
-    void showSettingsScreen()
+    void showShelfOrSettings()
   })
   on('#btn-toc', () => {
     const items = currentReader?.toc() ?? []
@@ -144,6 +146,199 @@ async function showReader(blob: Blob, bookId: string) {
   })
 }
 
+let shelfNextUrl: string | undefined
+let shelfSearchUrl: string | undefined
+
+function resolveUrl(href: string, base: string): string {
+  try {
+    return new URL(href, base).toString()
+  } catch {
+    return href
+  }
+}
+
+async function loadCovers(creds: Credentials, base: string) {
+  for (const img of app.querySelectorAll<HTMLImageElement>('img[data-cover]')) {
+    try {
+      const res = await fetch(resolveUrl(img.dataset.cover!, base), {
+        headers: { Authorization: basicAuthHeader(creds) },
+      })
+      if (!res.ok) throw new Error(String(res.status))
+      img.src = URL.createObjectURL(await res.blob())
+    } catch {
+      img.removeAttribute('data-cover')
+    }
+  }
+}
+
+async function showShelfOrSettings() {
+  const s = await loadSettings()
+  if (s.serverUrl) void showShelf()
+  else void showSettingsScreen()
+}
+
+async function showShelf() {
+  const settings = await loadSettings()
+  const creds: Credentials = { username: settings.username, password: settings.password }
+  const base = settings.serverUrl
+  app.innerHTML = `
+    <main class="screen">
+      <div class="topbar">
+        <h1>書庫</h1>
+        <span class="spacer"></span>
+        <button id="goto-settings">設定</button>
+      </div>
+      <div class="search-row">
+        <input id="search-input" type="search" placeholder="搜尋書名、作者…" enterkeyhint="search" />
+        <button id="search-btn" class="primary">搜尋</button>
+      </div>
+      <p class="status" id="shelf-status" role="status"></p>
+      <div id="local-section"></div>
+      <h2 class="section-title">線上書庫</h2>
+      <div class="book-list" id="online-list"></div>
+      <div class="actions"><button id="more-btn" hidden>載入更多</button></div>
+    </main>
+  `
+  const status = app.querySelector<HTMLElement>('#shelf-status')!
+  const setStatus = (text: string, kind: '' | 'ok' | 'error' = '') => {
+    status.className = 'status ' + kind
+    status.textContent = text
+  }
+  app.querySelector('#goto-settings')!.addEventListener('click', () => void showSettingsScreen())
+
+  const openRecord = async (id: string, filePath: string) => {
+    setStatus('開啟中…')
+    const blob = await readBookBlob(filePath)
+    await showReader(blob, id)
+  }
+
+  const renderLocal = async () => {
+    const local = (await getBooks()).filter((b) => b.filePath)
+    const section = app.querySelector<HTMLElement>('#local-section')!
+    if (!local.length) {
+      section.innerHTML = ''
+      return
+    }
+    section.innerHTML = `
+      <h2 class="section-title">本機已下載</h2>
+      <div class="book-list">
+        ${local
+          .map(
+            (b) => `
+          <button class="book-row" data-local-id="${esc(b.id)}">
+            ${b.coverUrl ? `<img class="cover" data-cover="${esc(resolveUrl(b.coverUrl, base))}" alt="" />` : '<span class="cover"></span>'}
+            <span class="meta">
+              <span class="title">${esc(b.title ?? b.id)}</span>
+              <span class="authors">${esc((b.authors ?? []).join('、'))}${b.fraction != null ? ` · ${Math.round(b.fraction * 100)}%` : ''}</span>
+            </span>
+            <span class="badge local">已下載</span>
+          </button>`,
+          )
+          .join('')}
+      </div>
+    `
+    section.querySelectorAll('button[data-local-id]').forEach((btn) =>
+      btn.addEventListener('click', async () => {
+        const rec = local.find((b) => b.id === (btn as HTMLElement).dataset.localId)
+        if (rec?.filePath) await openRecord(rec.id, rec.filePath)
+      }),
+    )
+    void loadCovers(creds, base)
+  }
+
+  let onlineEntries: OpdsEntry[] = []
+  const renderOnline = async () => {
+    const downloaded = new Set((await getBooks()).filter((b) => b.filePath).map((b) => b.id))
+    const list = app.querySelector<HTMLElement>('#online-list')!
+    list.innerHTML = onlineEntries
+      .map(
+        (e, i) => `
+      <button class="book-row" data-idx="${i}">
+        ${e.coverUrl ? `<img class="cover" data-cover="${esc(resolveUrl(e.coverUrl, base))}" alt="" />` : '<span class="cover"></span>'}
+        <span class="meta">
+          <span class="title">${esc(e.title)}</span>
+          <span class="authors">${esc(e.authors.join('、'))}</span>
+        </span>
+        <span class="badge">${downloaded.has(e.id) ? '讀取' : '下載'}</span>
+      </button>`,
+      )
+      .join('')
+    list.querySelectorAll('button[data-idx]').forEach((btn) =>
+      btn.addEventListener('click', async () => {
+        const entry = onlineEntries[Number((btn as HTMLElement).dataset.idx)]
+        if (!entry) return
+        const existing = await getBook(entry.id)
+        if (existing?.filePath) {
+          await openRecord(entry.id, existing.filePath)
+          return
+        }
+        if (!entry.downloadUrl) {
+          setStatus('這個條目沒有可下載的 EPUB 連結。', 'error')
+          return
+        }
+        setStatus(`下載中：${entry.title}…`)
+        try {
+          const rec = await downloadBook(
+            { ...entry, downloadUrl: resolveUrl(entry.downloadUrl, base) },
+            creds,
+          )
+          setStatus('', '')
+          await renderLocal()
+          if (rec.filePath) await openRecord(rec.id, rec.filePath)
+        } catch (err) {
+          setStatus(`下載失敗：${err instanceof Error ? err.message : String(err)}`, 'error')
+        }
+      }),
+    )
+    void loadCovers(creds, base)
+  }
+
+  const loadFeed = async (url: string, replace: boolean) => {
+    setStatus('連線中…')
+    const feed: OpdsFeed = await fetchOpds(resolveUrl(url, base), creds)
+    shelfNextUrl = feed.nextUrl
+    shelfSearchUrl = feed.searchUrl
+    onlineEntries = replace ? feed.entries : [...onlineEntries, ...feed.entries]
+    await renderOnline()
+    app.querySelector<HTMLButtonElement>('#more-btn')!.hidden = !shelfNextUrl
+    setStatus('')
+  }
+
+  app.querySelector('#more-btn')!.addEventListener('click', async () => {
+    if (!shelfNextUrl) return
+    try {
+      await loadFeed(shelfNextUrl, false)
+    } catch (err) {
+      setStatus(`載入失敗：${err instanceof Error ? err.message : String(err)}`, 'error')
+    }
+  })
+
+  const doSearch = async () => {
+    const q = app.querySelector<HTMLInputElement>('#search-input')!.value.trim()
+    if (!q) return
+    if (!shelfSearchUrl) {
+      setStatus('伺服器未提供搜尋功能。', 'error')
+      return
+    }
+    try {
+      await loadFeed(shelfSearchUrl.replace('{searchTerms}', encodeURIComponent(q)), true)
+    } catch (err) {
+      setStatus(`搜尋失敗：${err instanceof Error ? err.message : String(err)}`, 'error')
+    }
+  }
+  app.querySelector('#search-btn')!.addEventListener('click', () => void doSearch())
+  app.querySelector<HTMLInputElement>('#search-input')!.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') void doSearch()
+  })
+
+  await renderLocal()
+  try {
+    await loadFeed(base, true)
+  } catch (err) {
+    setStatus(`連線失敗：${err instanceof Error ? err.message : String(err)}`, 'error')
+  }
+}
+
 async function showSettingsScreen() {
   const s = await loadSettings()
   app.innerHTML = `
@@ -166,6 +361,7 @@ async function showSettingsScreen() {
         <div class="actions">
           <button type="submit" class="primary">儲存設定</button>
           <button type="button" id="test-btn">測試連線</button>
+          <button type="button" id="shelf-btn" ${s.serverUrl ? '' : 'hidden'}>返回書庫</button>
         </div>
         <p class="status" id="status" role="status"></p>
       </form>
@@ -210,10 +406,15 @@ async function showSettingsScreen() {
     }
   })
 
+  app.querySelector('#shelf-btn')?.addEventListener('click', async () => {
+    await saveSettings(readForm())
+    void showShelf()
+  })
+
   app.querySelector<HTMLInputElement>('#local-epub')!.addEventListener('change', async (e) => {
     const file = (e.target as HTMLInputElement).files?.[0]
     if (file) await showReader(file, 'local:' + file.name + ':' + file.size)
   })
 }
 
-void showSettingsScreen()
+void showShelfOrSettings()

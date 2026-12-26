@@ -11,6 +11,7 @@ export interface BookRecord {
   title?: string
   authors?: string[]
   filePath?: string
+  coverUrl?: string
   cfi?: string
   fraction?: number
 }

@@ -77,3 +77,47 @@ button:focus-visible, input:focus-visible, a:focus-visible {
 .status { margin-top: 14px; font-size: 14px; line-height: 1.6; min-height: 1.6em; }
 .status.error { color: var(--danger); }
 .status.ok { color: var(--accent); }
+
+.topbar { display: flex; align-items: center; gap: 10px; }
+.topbar .spacer { flex: 1; }
+
+.search-row { display: flex; gap: 8px; margin-top: 14px; }
+.search-row input {
+  flex: 1;
+  min-height: 44px;
+  padding: 10px 12px;
+  font-size: 16px;
+  font-family: inherit;
+  color: var(--ink);
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+}
+
+.section-title { font-size: 15px; font-weight: 600; margin: 24px 0 8px; text-wrap: balance; }
+
+.book-list { display: flex; flex-direction: column; gap: 10px; }
+.book-row {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  width: 100%;
+  text-align: left;
+  background: var(--card);
+  border: 1px solid var(--line);
+  padding: 10px 12px;
+  font-weight: 400;
+}
+.book-row .cover {
+  width: 48px;
+  height: 64px;
+  flex: none;
+  object-fit: cover;
+  border-radius: 4px;
+  background: var(--line);
+}
+.book-row .meta { flex: 1; min-width: 0; }
+.book-row .title { font-size: 16px; font-weight: 600; line-height: 1.45; text-wrap: balance; }
+.book-row .authors { font-size: 13px; color: var(--ink-soft); margin-top: 2px; }
+.book-row .badge { font-size: 12px; color: var(--accent); border: 1px solid var(--accent); border-radius: 999px; padding: 2px 8px; flex: none; }
+.book-row .badge.local { color: var(--ink-soft); border-color: var(--line); }
