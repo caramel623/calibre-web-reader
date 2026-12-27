@@ -225,6 +225,106 @@ public class StorageDirPlugin extends Plugin {
     }
 
     @PluginMethod
+    public void listFiles(PluginCall call) {
+        String treeUriStr = call.getString("treeUri");
+        if (treeUriStr == null) {
+            call.reject("missing treeUri");
+            return;
+        }
+        try {
+            ContentResolver resolver = getContext().getContentResolver();
+            Uri treeUri = Uri.parse(treeUriStr);
+            String docId = DocumentsContract.getTreeDocumentId(treeUri);
+            Uri children = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, docId);
+            org.json.JSONArray arr = new org.json.JSONArray();
+            try (
+                Cursor cursor = resolver.query(
+                    children,
+                    new String[] {
+                        DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                        DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                        DocumentsContract.Document.COLUMN_SIZE
+                    },
+                    null,
+                    null,
+                    null
+                )
+            ) {
+                while (cursor != null && cursor.moveToNext()) {
+                    JSObject file = new JSObject();
+                    file.put(
+                        "uri",
+                        DocumentsContract.buildDocumentUriUsingTree(treeUri, cursor.getString(0)).toString()
+                    );
+                    file.put("name", cursor.getString(1));
+                    if (!cursor.isNull(2)) file.put("size", cursor.getLong(2));
+                    arr.put(file);
+                }
+            }
+            JSObject ret = new JSObject();
+            ret.put("files", arr);
+            call.resolve(ret);
+        } catch (Exception e) {
+            call.reject(e.getMessage());
+        }
+    }
+
+    @PluginMethod
+    public void pickFiles(PluginCall call) {
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("*/*");
+        intent.putExtra(
+            Intent.EXTRA_MIME_TYPES,
+            new String[] { "application/epub+zip", "application/pdf", "text/plain" }
+        );
+        intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+        startActivityForResult(call, intent, "onFilesPicked");
+    }
+
+    @ActivityCallback
+    public void onFilesPicked(PluginCall call, ActivityResult result) {
+        if (result.getResultCode() != Activity.RESULT_OK || result.getData() == null) {
+            call.reject("cancelled");
+            return;
+        }
+        try {
+            java.util.List<Uri> uris = new java.util.ArrayList<>();
+            if (result.getData().getClipData() != null) {
+                android.content.ClipData clip = result.getData().getClipData();
+                for (int i = 0; i < clip.getItemCount(); i++) uris.add(clip.getItemAt(i).getUri());
+            } else if (result.getData().getData() != null) {
+                uris.add(result.getData().getData());
+            }
+            ContentResolver resolver = getContext().getContentResolver();
+            org.json.JSONArray arr = new org.json.JSONArray();
+            for (Uri uri : uris) {
+                String name = uri.getLastPathSegment();
+                try (
+                    Cursor cursor = resolver.query(
+                        uri,
+                        new String[] { DocumentsContract.Document.COLUMN_DISPLAY_NAME },
+                        null,
+                        null,
+                        null
+                    )
+                ) {
+                    if (cursor != null && cursor.moveToFirst()) name = cursor.getString(0);
+                }
+                JSObject file = new JSObject();
+                file.put("uri", uri.toString());
+                file.put("name", name);
+                arr.put(file);
+            }
+            JSObject ret = new JSObject();
+            ret.put("files", arr);
+            call.resolve(ret);
+        } catch (Exception e) {
+            call.reject(e.getMessage());
+        }
+    }
+
+    @PluginMethod
     public void readFile(PluginCall call) {
         String uriStr = call.getString("uri");
         if (uriStr == null) {

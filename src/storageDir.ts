@@ -6,6 +6,11 @@ export interface PickedDirectory {
   path: string
 }
 
+export interface CustomFileEntry {
+  uri: string
+  name: string
+}
+
 interface StorageDirPlugin {
   pickDirectory(): Promise<PickedDirectory>
   writeFile(options: { treeUri: string; name: string; data: string }): Promise<{ uri: string }>
@@ -14,6 +19,8 @@ interface StorageDirPlugin {
   pickFile(): Promise<{ uri: string }>
   writeText(options: { uri: string; text: string }): Promise<void>
   readText(options: { uri: string }): Promise<{ data: string }>
+  listFiles(options: { treeUri: string }): Promise<{ files: CustomFileEntry[] }>
+  pickFiles(): Promise<{ files: CustomFileEntry[] }>
 }
 
 let plugin: StorageDirPlugin | null = null
@@ -70,4 +77,20 @@ export async function writeTextFile(uri: string, text: string): Promise<void> {
 export async function readTextFile(uri: string): Promise<string> {
   const { data } = await getPlugin().readText({ uri })
   return data
+}
+
+export async function listCustomFiles(treeUri: string): Promise<CustomFileEntry[]> {
+  if (!Capacitor.isNativePlatform()) return []
+  const { files } = await getPlugin().listFiles({ treeUri })
+  return files ?? []
+}
+
+export async function pickFiles(): Promise<CustomFileEntry[] | null> {
+  if (!Capacitor.isNativePlatform()) return null
+  try {
+    const { files } = await getPlugin().pickFiles()
+    return files ?? []
+  } catch {
+    return null
+  }
 }

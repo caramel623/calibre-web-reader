@@ -25,6 +25,64 @@ export interface BookRecord {
   fraction?: number
   updatedAt?: number
   bookmarks?: Bookmark[]
+  shelfIds?: string[]
+  format?: 'epub' | 'pdf'
+  pdfPage?: number
+}
+
+export interface Shelf {
+  id: string
+  name: string
+}
+
+export function createShelf(list: Shelf[], name: string, id: string): Shelf[] {
+  return [...list, { id, name }]
+}
+
+export function renameShelf(list: Shelf[], id: string, name: string): Shelf[] {
+  return list.map((s) => (s.id === id ? { ...s, name } : s))
+}
+
+export function deleteShelf(list: Shelf[], id: string): Shelf[] {
+  return list.filter((s) => s.id !== id)
+}
+
+export function booksOnShelf(books: BookRecord[], shelfId: string | null): BookRecord[] {
+  if (!shelfId) return books
+  return books.filter((b) => b.shelfIds?.includes(shelfId))
+}
+
+export function setBookShelves(
+  books: BookRecord[],
+  bookId: string,
+  shelfId: string,
+  on: boolean,
+): BookRecord[] {
+  return books.map((b) => {
+    if (b.id !== bookId) return b
+    const shelfIds = on
+      ? [...new Set([...(b.shelfIds ?? []), shelfId])]
+      : (b.shelfIds ?? []).filter((s) => s !== shelfId)
+    return { ...b, shelfIds }
+  })
+}
+
+const SHELVES_KEY = 'shelves'
+
+export async function loadShelves(): Promise<Shelf[]> {
+  const { value } = await Preferences.get({ key: SHELVES_KEY })
+  return value ? (JSON.parse(value) as Shelf[]) : []
+}
+
+export async function saveShelves(shelves: Shelf[]): Promise<void> {
+  await Preferences.set({ key: SHELVES_KEY, value: JSON.stringify(shelves) })
+}
+
+export async function assignBookShelf(bookId: string, shelfId: string, on: boolean): Promise<void> {
+  const rec = await getBook(bookId)
+  if (!rec) return
+  const [updated] = setBookShelves([rec], bookId, shelfId, on)
+  await upsertBook(updated)
 }
 
 export type ReaderTheme = 'paper' | 'sepia' | 'night'
@@ -133,6 +191,7 @@ export interface ExportedRecords {
   exportedAt: string
   books: BookRecord[]
   readerPrefs?: ReaderPrefs
+  shelves?: Shelf[]
 }
 
 export async function exportRecords(): Promise<string> {
@@ -141,6 +200,7 @@ export async function exportRecords(): Promise<string> {
     exportedAt: new Date().toISOString(),
     books: await loadBooks(),
     readerPrefs: await loadReaderPrefs(),
+    shelves: await loadShelves(),
   }
   return JSON.stringify(data, null, 2)
 }
@@ -177,6 +237,11 @@ export async function importRecords(json: string): Promise<number> {
   const merged = mergeImportedBooks(await loadBooks(), data.books)
   await saveBooks(merged)
   if (data.readerPrefs) await saveReaderPrefs(data.readerPrefs)
+  if (data.shelves?.length) {
+    const byId = new Map((await loadShelves()).map((s) => [s.id, s]))
+    for (const s of data.shelves) byId.set(s.id, s)
+    await saveShelves([...byId.values()])
+  }
   return data.books.length
 }
 

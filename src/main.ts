@@ -3,7 +3,13 @@ import './fonts.css'
 import { App } from '@capacitor/app'
 import { Capacitor } from '@capacitor/core'
 import { resolveBack, type NavScreen } from './back'
-import { downloadBook, fetchBlobWithAuth, readBookBlob } from './download'
+import {
+  downloadBook,
+  fetchBlobWithAuth,
+  importBookFile,
+  readBookBlob,
+  scanCustomLibrary,
+} from './download'
 import {
   fetchOpds,
   normalizeOpdsUrl,
@@ -11,10 +17,12 @@ import {
   type OpdsEntry,
   type OpdsFeed,
 } from './opds'
+import type { PdfHandle } from './pdf'
 import { openBook, type ReaderHandle, type ReaderPrefs } from './reader'
 import {
   createExportFile,
   pickDirectory,
+  pickFiles,
   pickImportFile,
   readTextFile,
   writeTextFile,
@@ -22,18 +30,28 @@ import {
 import { bindVolumeKeys, setVolumeKeysEnabled } from './volume'
 import {
   addBookmark,
+  assignBookShelf,
+  booksOnShelf,
+  createShelf,
+  deleteShelf,
   exportRecords,
   flushProgressSave,
   getBook,
   getBooks,
   importRecords,
-  removeBookmark,
   loadReaderPrefs,
   loadSettings,
+  loadShelves,
+  removeBookmark,
+  renameShelf,
   saveReaderPrefs,
   saveSettings,
+  saveShelves,
+  upsertBook,
   upsertProgress,
+  type BookRecord,
   type ReaderTheme,
+  type Shelf,
 } from './store'
 
 const app = document.querySelector('#app')!
@@ -41,7 +59,11 @@ const FONTS = ['Noto Serif TC', 'LXGW WenKai TC', 'Noto Sans TC']
 const THEMES: ReaderTheme[] = ['paper', 'sepia', 'night']
 
 function esc(s: string): string {
-  return s.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;')
+  return s
+    .replace(/&/g, '&amp;')
+    .replace(/"/g, '&quot;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
 }
 
 function normalizeServerUrl(raw: string): string {
@@ -49,15 +71,41 @@ function normalizeServerUrl(raw: string): string {
 }
 
 let currentReader: ReaderHandle | null = null
+let currentPdf: PdfHandle | null = null
+let currentPager: { prev(): Promise<void>; next(): Promise<void> } | null = null
 let currentPrefs: ReaderPrefs | null = null
 let navScreen: NavScreen = 'settings'
 let shelfFeedDepth = 0
 
+function closeOverlay() {
+  app.querySelectorAll('.overlay').forEach((o) => o.remove())
+}
+
 async function closeReader() {
-  await setVolumeKeysEnabled(false)
-  await flushProgressSave()
-  currentReader?.destroy()
+  closeOverlay()
+  try {
+    await setVolumeKeysEnabled(false)
+  } catch {
+    // native bridge unavailable
+  }
+  try {
+    await flushProgressSave()
+  } catch {
+    // keep closing even if progress write failed
+  }
+  try {
+    currentReader?.destroy()
+  } catch {
+    // teardown best effort
+  }
+  try {
+    currentPdf?.destroy()
+  } catch {
+    // teardown best effort
+  }
   currentReader = null
+  currentPdf = null
+  currentPager = null
   await showShelfOrSettings()
 }
 
@@ -82,51 +130,127 @@ function updateReaderBar() {
   set('#btn-volume', p.invertVolumeKeys ? '音量鍵反轉：開' : '音量鍵反轉：關')
 }
 
-async function showReader(blob: Blob, bookId: string) {
+function openOverlay(title: string, render: (body: HTMLElement) => void, opts?: { readerTheme?: boolean }) {
+  closeOverlay()
+  const ov = document.createElement('div')
+  ov.className = 'overlay' + (opts?.readerTheme ? ' reader-overlay' : '')
+  if (opts?.readerTheme) ov.dataset.theme = currentPrefs?.theme ?? 'paper'
+  ov.innerHTML = `
+    <header class="ios-bar">
+      <button class="ios-back" data-close>‹ 返回</button>
+      <h1 class="ios-title">${esc(title)}</h1>
+      <span></span>
+    </header>
+    <div class="overlay-list" id="overlay-body"></div>
+  `
+  ov.querySelector('[data-close]')!.addEventListener('click', () => ov.remove())
+  render(ov.querySelector('#overlay-body') as HTMLElement)
+  app.append(ov)
+}
+
+async function showReader(blob: Blob, bookId: string, format: 'epub' | 'pdf' = 'epub') {
   navScreen = 'reader'
   const prefs = await loadReaderPrefs()
   currentPrefs = prefs
   const record = await getBook(bookId)
+  const title = record?.title ?? bookId
+
+  if (format === 'pdf') {
+    app.innerHTML = `
+      <div class="reader-root" data-theme="${prefs.theme}">
+        <div class="reader-chrome" id="reader-chrome" style="display:none">
+          <header class="ios-bar">
+            <button class="ios-back" id="btn-back">‹ 返回</button>
+            <h1 class="ios-title">${esc(title)}</h1>
+            <span></span>
+          </header>
+          <div class="reader-bar" id="reader-bar">
+            <button id="btn-pdf-prev">上一頁</button>
+            <button id="btn-pdf-next">下一頁</button>
+            <span class="spacer"></span>
+            <span id="pdf-page-label"></span>
+          </div>
+        </div>
+        <div class="reader-host" id="reader-host"></div>
+      </div>
+    `
+    const host = app.querySelector<HTMLElement>('#reader-host')!
+    const chrome = app.querySelector<HTMLElement>('#reader-chrome')!
+    const label = app.querySelector<HTMLElement>('#pdf-page-label')!
+    const { openPdf } = await import('./pdf')
+    currentPdf = await openPdf(host, blob, {
+      initialPage: record?.pdfPage,
+      onPage: (page, total) => {
+        label.textContent = `${page} / ${total}`
+        void upsertBook({
+          id: bookId,
+          pdfPage: page,
+          fraction: total > 1 ? (page - 1) / (total - 1) : 0,
+          updatedAt: Date.now(),
+        })
+      },
+    })
+    currentPager = currentPdf
+    host.addEventListener('click', (ev) => {
+      const ratio = ev.clientX / Math.max(1, host.clientWidth)
+      if (ratio >= 1 / 3 && ratio <= 2 / 3) {
+        chrome.style.display = chrome.style.display === 'none' ? '' : 'none'
+      }
+    })
+    app.querySelector('#btn-back')!.addEventListener('click', () => void closeReader())
+    app.querySelector('#btn-pdf-prev')!.addEventListener('click', () => void currentPdf?.prev())
+    app.querySelector('#btn-pdf-next')!.addEventListener('click', () => void currentPdf?.next())
+    await bindVolumeKeys({
+      isInverted: () => currentPrefs?.invertVolumeKeys ?? false,
+      onPage: (turn) => void (turn === 'prev' ? currentPager?.prev() : currentPager?.next()),
+    })
+    await setVolumeKeysEnabled(true)
+    return
+  }
+
   app.innerHTML = `
     <div class="reader-root" data-theme="${prefs.theme}">
-      <div class="reader-bar" id="reader-bar">
-        <button id="btn-back" class="primary">返回</button>
-        <button id="btn-toc">目錄</button>
-        <button id="btn-prev-chapter">上一章</button>
-        <button id="btn-next-chapter">下一章</button>
-        <button id="btn-add-bookmark">＋書籤</button>
-        <button id="btn-bookmarks">書籤</button>
-        <button id="btn-direction"></button>
-        <button id="btn-font"></button>
-        <button id="btn-font-minus" aria-label="減小字體">A−</button>
-        <button id="btn-font-plus" aria-label="放大字體">A+</button>
-        <button id="btn-theme"></button>
-        <span class="spacer"></span>
-        <button id="btn-volume"></button>
+      <div class="reader-chrome" id="reader-chrome" style="display:none">
+        <header class="ios-bar">
+          <button class="ios-back" id="btn-back">‹ 返回</button>
+          <h1 class="ios-title">${esc(title)}</h1>
+          <span></span>
+        </header>
+        <div class="reader-bar" id="reader-bar">
+          <button id="btn-toc">目錄</button>
+          <button id="btn-prev-chapter">上一章</button>
+          <button id="btn-next-chapter">下一章</button>
+          <button id="btn-add-bookmark">＋書籤</button>
+          <button id="btn-bookmarks">書籤</button>
+          <button id="btn-direction"></button>
+          <button id="btn-font"></button>
+          <button id="btn-font-minus" aria-label="減小字體">A−</button>
+          <button id="btn-font-plus" aria-label="放大字體">A+</button>
+          <button id="btn-theme"></button>
+          <button id="btn-volume"></button>
+        </div>
       </div>
       <div class="reader-host" id="reader-host"></div>
-      <div class="reader-toc" id="reader-toc" hidden></div>
     </div>
   `
   const host = app.querySelector<HTMLElement>('#reader-host')!
-  const bar = app.querySelector<HTMLElement>('#reader-bar')!
-  const tocEl = app.querySelector<HTMLElement>('#reader-toc')!
+  const chrome = app.querySelector<HTMLElement>('#reader-chrome')!
   updateReaderBar()
 
-  const toggleBar = () => {
-    bar.style.display = bar.style.display === 'none' ? '' : 'none'
+  const toggleChrome = () => {
+    chrome.style.display = chrome.style.display === 'none' ? '' : 'none'
   }
-  bar.style.display = 'none'
   currentReader = await openBook(
     host,
     { blob, id: bookId, initialCfi: record?.cfi },
     prefs,
     (cfi, fraction) => void upsertProgress(bookId, cfi, fraction),
-    { onToggleToolbar: toggleBar },
+    { onToggleToolbar: toggleChrome },
   )
+  currentPager = currentReader
   await bindVolumeKeys({
     isInverted: () => currentPrefs?.invertVolumeKeys ?? false,
-    onPage: (turn) => void (turn === 'prev' ? currentReader?.prev() : currentReader?.next()),
+    onPage: (turn) => void (turn === 'prev' ? currentPager?.prev() : currentPager?.next()),
   })
   await setVolumeKeysEnabled(true)
 
@@ -136,20 +260,22 @@ async function showReader(blob: Blob, bookId: string) {
   on('#btn-back', () => closeReader())
   on('#btn-toc', () => {
     const items = currentReader?.toc() ?? []
-    tocEl.innerHTML = items
-      .map((t, i) => `<button data-idx="${i}">${esc(t.label || t.href)}</button>`)
-      .join('')
-    tocEl.hidden = false
-    tocEl.querySelectorAll('button').forEach((b) =>
-      b.addEventListener('click', async () => {
-        tocEl.hidden = true
-        const item = items[Number((b as HTMLElement).dataset.idx)]
-        if (item) await currentReader?.goTo(item.href)
-      }),
+    openOverlay(
+      '目錄',
+      (body) => {
+        body.innerHTML = items
+          .map((t, i) => `<button data-idx="${i}">${esc(t.label || t.href)}</button>`)
+          .join('')
+        body.querySelectorAll('button').forEach((b) =>
+          b.addEventListener('click', async () => {
+            closeOverlay()
+            const item = items[Number((b as HTMLElement).dataset.idx)]
+            if (item) await currentReader?.goTo(item.href)
+          }),
+        )
+      },
+      { readerTheme: true },
     )
-    tocEl.onclick = (e) => {
-      if (e.target === tocEl) tocEl.hidden = true
-    }
   })
   on('#btn-prev-chapter', () => currentReader?.prevChapter())
   on('#btn-next-chapter', () => currentReader?.nextChapter())
@@ -167,32 +293,40 @@ async function showReader(blob: Blob, bookId: string) {
     setTimeout(() => (btn.textContent = old), 1200)
   })
   on('#btn-bookmarks', async () => {
-    const items = (await getBook(bookId))?.bookmarks ?? []
-    tocEl.innerHTML = items.length
-      ? items
-          .map(
-            (b, i) =>
-              `<div class="bm-row"><button data-bm="${i}">${esc(b.label)} · ${new Date(b.createdAt).toLocaleDateString()}</button><button class="bm-del" data-del="${i}" aria-label="刪除書籤">×</button></div>`,
+    const show = async () => {
+      const items = (await getBook(bookId))?.bookmarks ?? []
+      openOverlay(
+        '書籤',
+        (body) => {
+          body.innerHTML = items.length
+            ? items
+                .map(
+                  (b, i) =>
+                    `<div class="bm-row"><button data-bm="${i}">${esc(b.label)} · ${new Date(b.createdAt).toLocaleDateString()}</button><button class="bm-del" data-del="${i}" aria-label="刪除書籤">×</button></div>`,
+                )
+                .join('')
+            : '<p class="hint">尚無書籤，按「＋書籤」加入目前頁面。</p>'
+          body.querySelectorAll('button[data-bm]').forEach((btn) =>
+            btn.addEventListener('click', async () => {
+              closeOverlay()
+              const b = items[Number((btn as HTMLElement).dataset.bm)]
+              if (b) await currentReader?.goTo(b.cfi)
+            }),
           )
-          .join('')
-      : '<p class="hint">尚無書籤，按「＋書籤」加入目前頁面。</p>'
-    tocEl.hidden = false
-    tocEl.querySelectorAll('button[data-bm]').forEach((btn) =>
-      btn.addEventListener('click', async () => {
-        tocEl.hidden = true
-        const b = items[Number((btn as HTMLElement).dataset.bm)]
-        if (b) await currentReader?.goTo(b.cfi)
-      }),
-    )
-    tocEl.querySelectorAll('button[data-del]').forEach((btn) =>
-      btn.addEventListener('click', async () => {
-        const b = items[Number((btn as HTMLElement).dataset.del)]
-        if (b) {
-          await removeBookmark(bookId, b.cfi)
-          app.querySelector<HTMLElement>('#btn-bookmarks')?.click()
-        }
-      }),
-    )
+          body.querySelectorAll('button[data-del]').forEach((btn) =>
+            btn.addEventListener('click', async () => {
+              const b = items[Number((btn as HTMLElement).dataset.del)]
+              if (b) {
+                await removeBookmark(bookId, b.cfi)
+                await show()
+              }
+            }),
+          )
+        },
+        { readerTheme: true },
+      )
+    }
+    await show()
   })
   on('#btn-direction', async () => {
     if (currentPrefs) await applyPrefs({ ...currentPrefs, vertical: !currentPrefs.vertical })
@@ -248,17 +382,17 @@ async function showShelfOrSettings() {
 
 async function showShelf() {
   navScreen = 'shelf'
+  closeOverlay()
   const settings = await loadSettings()
   const creds: Credentials = { username: settings.username, password: settings.password }
   const base = settings.serverUrl
   app.innerHTML = `
     <main class="screen">
-      <div class="topbar">
-        <h1>書庫</h1>
-        <span class="spacer"></span>
-        <button id="feed-back" hidden>← 返回</button>
-        <button id="goto-settings">設定</button>
-      </div>
+      <header class="ios-bar">
+        <button class="ios-back" id="feed-back" hidden>‹ 返回</button>
+        <h1 class="ios-title" id="shelf-title">書庫</h1>
+        <button class="ios-action" id="goto-settings">設定</button>
+      </header>
       <div class="search-row">
         <input id="search-input" type="search" placeholder="搜尋書名、作者…" enterkeyhint="search" />
         <button id="search-btn" class="primary">搜尋</button>
@@ -277,11 +411,14 @@ async function showShelf() {
   }
   app.querySelector('#goto-settings')!.addEventListener('click', () => void showSettingsScreen())
   let currentFeedUrl = base
+  let feedTitle = ''
   const feedStack: string[] = []
-  const updateBackButton = () => {
+  const updateBar = () => {
     app.querySelector<HTMLButtonElement>('#feed-back')!.hidden = feedStack.length === 0
     shelfFeedDepth = feedStack.length
+    app.querySelector<HTMLElement>('#shelf-title')!.textContent = feedTitle || '書庫'
   }
+  let selectedShelf: string | null = null
 
   const coverCell = (title: string, authorText: string, coverUrl?: string, short = false) =>
     `<span class="cover-wrap${short ? ' cover-short' : ''}">` +
@@ -293,12 +430,14 @@ async function showShelf() {
 
   const openRecord = async (id: string, filePath: string, entry?: OpdsEntry) => {
     setStatus('開啟中…')
+    const rec0 = await getBook(id)
     try {
       const blob = await readBookBlob(filePath)
-      await showReader(blob, id)
+      setStatus('')
+      await showReader(blob, id, rec0?.format ?? 'epub')
       return
     } catch {
-      const rec = await getBook(id)
+      const rec = rec0
       const url = entry?.downloadUrl ?? rec?.downloadUrl
       if (!url) {
         setStatus('讀不到這本書的本機檔案，請到線上書庫重新下載。', 'error')
@@ -320,46 +459,167 @@ async function showShelf() {
         if (!fresh.filePath) throw new Error('重新下載後找不到檔案')
         const blob = await readBookBlob(fresh.filePath)
         setStatus('')
-        await showReader(blob, id)
+        await showReader(blob, id, fresh.format ?? 'epub')
       } catch (err) {
         setStatus(`重新下載失敗：${err instanceof Error ? err.message : String(err)}`, 'error')
       }
     }
   }
 
+  const showAssignOverlay = (bookId: string, bookTitle: string) => {
+    openOverlay(`加入書架`, (body) => {
+      const render = async () => {
+        const [shelves, rec] = await Promise.all([loadShelves(), getBook(bookId)])
+        const has = new Set(rec?.shelfIds ?? [])
+        body.innerHTML =
+          `<p class="hint">${esc(bookTitle)}</p>` +
+          (shelves.length
+            ? shelves
+                .map(
+                  (s) =>
+                    `<label class="check-row"><input type="checkbox" data-shelf="${esc(s.id)}" ${has.has(s.id) ? 'checked' : ''}/><span>${esc(s.name)}</span></label>`,
+                )
+                .join('')
+            : '<p class="hint">還沒有書架，先新增一個。</p>') +
+          `<div class="field"><input id="assign-new-shelf" placeholder="新書架名稱" /></div>
+           <div class="actions"><button id="assign-new-btn" class="primary">新增書架並加入</button></div>`
+        body.querySelectorAll<HTMLInputElement>('input[data-shelf]').forEach((cb) =>
+          cb.addEventListener('change', async () => {
+            await assignBookShelf(bookId, cb.dataset.shelf!, cb.checked)
+          }),
+        )
+        body.querySelector('#assign-new-btn')?.addEventListener('click', async () => {
+          const input = body.querySelector<HTMLInputElement>('#assign-new-shelf')!
+          const name = input.value.trim()
+          if (!name) return
+          const shelvesNow = await loadShelves()
+          const shelf: Shelf = { id: 's-' + Date.now(), name }
+          await saveShelves(createShelf(shelvesNow, name, shelf.id))
+          await assignBookShelf(bookId, shelf.id, true)
+          await render()
+        })
+      }
+      void render()
+    })
+  }
+
+  const showShelfManager = () => {
+    openOverlay('自訂書架', (body) => {
+      let renameId: string | null = null
+      const render = async () => {
+        const shelves = await loadShelves()
+        body.innerHTML =
+          (shelves.length
+            ? shelves
+                .map(
+                  (s) =>
+                    `<div class="overlay-row"><span class="grow">${esc(s.name)}</span><button data-rename="${esc(s.id)}">更名</button><button data-del="${esc(s.id)}">刪除</button></div>`,
+                )
+                .join('')
+            : '<p class="hint">還沒有書架。</p>') +
+          `<div class="field"><label for="shelf-name-input">${renameId ? '新名稱' : '新書架名稱'}</label><input id="shelf-name-input" /></div>
+           <div class="actions"><button class="primary" id="shelf-save-btn">${renameId ? '儲存更名' : '新增書架'}</button></div>`
+        body.querySelectorAll<HTMLButtonElement>('button[data-rename]').forEach((btn) =>
+          btn.addEventListener('click', () => {
+            renameId = btn.dataset.rename!
+            void render()
+          }),
+        )
+        body.querySelectorAll<HTMLButtonElement>('button[data-del]').forEach((btn) =>
+          btn.addEventListener('click', async () => {
+            const id = btn.dataset.del!
+            let shelvesNow = deleteShelf(shelves, id)
+            await saveShelves(shelvesNow)
+            for (const b of await getBooks()) {
+              if (b.shelfIds?.includes(id)) await assignBookShelf(b.id, id, false)
+            }
+            if (selectedShelf === id) selectedShelf = null
+            renameId = null
+            await render()
+          }),
+        )
+        body.querySelector('#shelf-save-btn')?.addEventListener('click', async () => {
+          const input = body.querySelector<HTMLInputElement>('#shelf-name-input')!
+          const name = input.value.trim()
+          if (!name) return
+          let shelvesNow = await loadShelves()
+          if (renameId) {
+            shelvesNow = renameShelf(shelvesNow, renameId, name)
+            renameId = null
+          } else {
+            shelvesNow = createShelf(shelvesNow, name, 's-' + Date.now())
+          }
+          await saveShelves(shelvesNow)
+          await render()
+          await renderLocal()
+        })
+      }
+      void render()
+    })
+  }
+
   const renderLocal = async () => {
-    const local = (await getBooks())
+    const [all, shelves] = await Promise.all([getBooks(), loadShelves()])
+    const downloaded = all
       .filter((b) => b.filePath)
       .sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0))
+    const local = booksOnShelf(downloaded, selectedShelf)
     const section = app.querySelector<HTMLElement>('#local-section')!
-    if (!local.length) {
-      section.innerHTML = ''
-      return
-    }
-    section.innerHTML = `
-      <h2 class="section-title">本機已下載</h2>
-      <div class="book-grid">
-        ${local
-          .map(
-            (b) => `
-          <button class="book-row" data-local-id="${esc(b.id)}">
-            ${coverCell(b.title ?? b.id, (b.authors ?? []).join('、'), b.coverUrl, false)}
-            <span class="meta">
-              <span class="title">${esc(b.title ?? b.id)}</span>
-              <span class="authors">${esc((b.authors ?? []).join('、'))}${b.fraction != null ? ` · ${Math.round(b.fraction * 100)}%` : ''}</span>
-            </span>
-            <span class="badge local">已下載</span>
-          </button>`,
-          )
-          .join('')}
-      </div>
-    `
-    section.querySelectorAll('button[data-local-id]').forEach((btn) =>
+    const chips =
+      `<div class="shelf-chips">` +
+      `<button class="chip${selectedShelf === null ? ' active' : ''}" data-shelf-filter="">全部</button>` +
+      shelves
+        .map(
+          (s) =>
+            `<button class="chip${selectedShelf === s.id ? ' active' : ''}" data-shelf-filter="${esc(s.id)}">${esc(s.name)}</button>`,
+        )
+        .join('') +
+      `<button class="chip" id="shelf-manage-btn">管理書架</button>` +
+      `</div>`
+    section.innerHTML =
+      `<h2 class="section-title">本機書庫</h2>` +
+      chips +
+      (local.length
+        ? `<div class="book-grid">` +
+          local
+            .map(
+              (b) => `
+            <div class="book-row">
+              <button class="book-main" data-local-id="${esc(b.id)}">
+                ${coverCell(b.title ?? b.id, (b.authors ?? []).join('、'), b.coverUrl, false)}
+                <span class="meta">
+                  <span class="title">${esc(b.title ?? b.id)}</span>
+                  <span class="authors">${b.format === 'pdf' ? 'PDF · ' : ''}${esc((b.authors ?? []).join('、'))}${b.fraction != null ? ` · ${Math.round(b.fraction * 100)}%` : ''}</span>
+                </span>
+              </button>
+              <div class="book-actions">
+                <span class="badge local">已下載</span>
+                <button class="chip" data-assign="${esc(b.id)}">書架</button>
+              </div>
+            </div>`,
+            )
+            .join('') +
+          `</div>`
+        : `<p class="hint">${selectedShelf ? '這個書架上還沒有書。' : '尚無本機書籍：從線上書庫下載，或在設定頁新增書籍。'}</p>`)
+    section.querySelectorAll<HTMLButtonElement>('button[data-local-id]').forEach((btn) =>
       btn.addEventListener('click', async () => {
-        const rec = local.find((b) => b.id === (btn as HTMLElement).dataset.localId)
+        const rec = local.find((b) => b.id === btn.dataset.localId)
         if (rec?.filePath) await openRecord(rec.id, rec.filePath)
       }),
     )
+    section.querySelectorAll<HTMLButtonElement>('button[data-assign]').forEach((btn) =>
+      btn.addEventListener('click', () => {
+        const rec = local.find((b) => b.id === btn.dataset.assign)
+        if (rec) showAssignOverlay(rec.id, rec.title ?? rec.id)
+      }),
+    )
+    section.querySelectorAll<HTMLButtonElement>('button[data-shelf-filter]').forEach((btn) =>
+      btn.addEventListener('click', async () => {
+        selectedShelf = btn.dataset.shelfFilter || null
+        await renderLocal()
+      }),
+    )
+    section.querySelector('#shelf-manage-btn')?.addEventListener('click', () => showShelfManager())
     void loadCovers(creds, base)
   }
 
@@ -390,6 +650,7 @@ async function showShelf() {
             await loadFeed(entry.navUrl, true)
           } catch (err) {
             feedStack.pop()
+            updateBar()
             setStatus(`載入失敗：${err instanceof Error ? err.message : String(err)}`, 'error')
           }
           return
@@ -424,7 +685,8 @@ async function showShelf() {
     setStatus('連線中…')
     const feed: OpdsFeed = await fetchOpds(resolveUrl(url, base), creds)
     currentFeedUrl = url
-    updateBackButton()
+    feedTitle = feedStack.length ? feed.title : ''
+    updateBar()
     shelfNextUrl = feed.nextUrl
     shelfSearchUrl = feed.searchUrl
     onlineEntries = replace ? feed.entries : [...onlineEntries, ...feed.entries]
@@ -481,10 +743,15 @@ async function showShelf() {
 
 async function showSettingsScreen() {
   navScreen = 'settings'
+  closeOverlay()
   const s = await loadSettings()
   app.innerHTML = `
     <main class="screen">
-      <h1>Calibre Reader 設定</h1>
+      <header class="ios-bar">
+        <button class="ios-back" id="settings-back" ${s.serverUrl ? '' : 'hidden'}>‹ 返回</button>
+        <h1 class="ios-title">設定</h1>
+        <span></span>
+      </header>
       <p class="hint">填寫你的 Calibre-Web OPDS 網址與帳號密碼，本機書庫將由此同步。</p>
       <form id="settings-form">
         <div class="field">
@@ -500,7 +767,7 @@ async function showSettingsScreen() {
           <input id="password" type="password" autocomplete="current-password" value="${esc(s.password)}" />
         </div>
         <div class="field">
-          <label for="downloadDir">電子書下載目錄</label>
+          <label for="downloadDir">下載目錄（兼本地書庫）</label>
           <input id="downloadDir" readonly placeholder="App 內部目錄（預設）" value="${esc(s.downloadDirPath ?? '')}" />
           <div class="actions">
             <button type="button" id="pick-dir-btn">選擇目錄</button>
@@ -510,13 +777,16 @@ async function showSettingsScreen() {
         <div class="actions">
           <button type="submit" class="primary">儲存設定</button>
           <button type="button" id="test-btn">測試連線</button>
-          <button type="button" id="shelf-btn" ${s.serverUrl ? '' : 'hidden'}>返回書庫</button>
         </div>
         <p class="status" id="status" role="status"></p>
       </form>
       <div class="field">
-        <label for="local-epub">開啟本機 EPUB（測試用）</label>
-        <input id="local-epub" type="file" accept=".epub,application/epub+zip" />
+        <label>本機書庫</label>
+        <div class="actions">
+          <button type="button" id="add-books-btn">新增書籍</button>
+          <button type="button" id="scan-dir-btn">掃描下載目錄</button>
+        </div>
+        <p class="hint">支援 EPUB、PDF、TXT（TXT 會自動轉成 EPUB；中英文檔名皆可）。掃描會把下載目錄裡的 EPUB/PDF/TXT 加入本機書庫。</p>
       </div>
       <div class="field">
         <label>閱讀紀錄（進度與書籤）</label>
@@ -525,6 +795,10 @@ async function showSettingsScreen() {
           <button type="button" id="import-btn">匯入紀錄</button>
         </div>
         <p class="hint">匯出成 JSON 檔，可在另一台裝置匯入還原進度與書籤。</p>
+      </div>
+      <div class="field">
+        <label for="local-epub">開啟本機 EPUB（測試用）</label>
+        <input id="local-epub" type="file" accept=".epub,application/epub+zip" />
       </div>
     </main>
   `
@@ -541,6 +815,8 @@ async function showSettingsScreen() {
     downloadDirUri: pendingDir?.uri,
     downloadDirPath: pendingDir?.path,
   })
+
+  app.querySelector('#settings-back')?.addEventListener('click', () => void showShelf())
 
   app.querySelector('#pick-dir-btn')?.addEventListener('click', async () => {
     const picked = await pickDirectory()
@@ -564,6 +840,7 @@ async function showSettingsScreen() {
   form.addEventListener('submit', async (e) => {
     e.preventDefault()
     await saveSettings(readForm())
+    app.querySelector<HTMLButtonElement>('#settings-back')!.hidden = false
     status.className = 'status ok'
     status.textContent = '已儲存。'
   })
@@ -587,9 +864,43 @@ async function showSettingsScreen() {
     }
   })
 
-  app.querySelector('#shelf-btn')?.addEventListener('click', async () => {
-    await saveSettings(readForm())
-    void showShelf()
+  app.querySelector('#add-books-btn')?.addEventListener('click', async () => {
+    const files = await pickFiles()
+    if (!files) return
+    if (!files.length) {
+      status.className = 'status'
+      status.textContent = '未選擇檔案。'
+      return
+    }
+    const ok: string[] = []
+    const bad: string[] = []
+    for (const f of files) {
+      try {
+        const rec = await importBookFile(f.uri, f.name)
+        ok.push(rec.title ?? f.name)
+      } catch (err) {
+        bad.push(f.name)
+      }
+      status.className = 'status'
+      status.textContent = `匯入中… ${ok.length + bad.length}/${files.length}`
+    }
+    status.className = bad.length ? 'status error' : 'status ok'
+    status.textContent = `已新增 ${ok.length} 本${ok.length ? '：' + ok.join('、') : ''}${bad.length ? `；失敗 ${bad.length} 個（${bad.join('、')}）` : ''}`
+  })
+
+  app.querySelector('#scan-dir-btn')?.addEventListener('click', async () => {
+    status.className = 'status'
+    status.textContent = '掃描中…'
+    try {
+      const added = await scanCustomLibrary()
+      status.className = 'status ok'
+      status.textContent = added.length
+        ? `新增 ${added.length} 本：${added.map((b) => b.title).join('、')}`
+        : '沒有新書（或尚未設定下載目錄）。'
+    } catch (err) {
+      status.className = 'status error'
+      status.textContent = `掃描失敗：${err instanceof Error ? err.message : String(err)}`
+    }
   })
 
   app.querySelector('#export-btn')?.addEventListener('click', async () => {
@@ -633,6 +944,11 @@ async function showSettingsScreen() {
 }
 
 void App.addListener('backButton', async () => {
+  const overlay = app.querySelector('.overlay')
+  if (overlay) {
+    closeOverlay()
+    return
+  }
   const settings = await loadSettings()
   const action = resolveBack(navScreen, {
     hasServer: Boolean(settings.serverUrl),

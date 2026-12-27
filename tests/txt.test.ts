@@ -1,0 +1,45 @@
+import { describe, expect, test } from 'vitest'
+import JSZip from 'jszip'
+import { convertTxtToEpub, decodeTxt, splitTxtChapters } from '../src/txt'
+
+describe('decodeTxt', () => {
+  test('decodes UTF-8', () => {
+    const bytes = new TextEncoder().encode('第一章 你好，世界。')
+    expect(decodeTxt(bytes)).toBe('第一章 你好，世界。')
+  })
+})
+
+describe('splitTxtChapters', () => {
+  test('splits on chapter headings', () => {
+    const chapters = splitTxtChapters('第一章 開始\n\n內容一。\n\n第二章 繼續\n\n內容二。\n\n尾聲\n\n結束。')
+    expect(chapters.map((c) => c.title)).toEqual(['第一章 開始', '第二章 繼續', '尾聲'])
+    expect(chapters[0].paragraphs).toEqual(['內容一。'])
+    expect(chapters[2].paragraphs).toEqual(['結束。'])
+  })
+
+  test('chunks long heading-less text', () => {
+    const paras = Array.from({ length: 200 }, (_, i) => `第${i}段內容。`)
+    const chapters = splitTxtChapters(paras.join('\n\n'))
+    expect(chapters.length).toBe(2)
+    expect(chapters[0].paragraphs).toHaveLength(150)
+  })
+})
+
+describe('convertTxtToEpub', () => {
+  test('produces a readable EPUB zip', async () => {
+    const blob = await convertTxtToEpub(
+      new Blob(['第一章 開始\n\n內容一。'], { type: 'text/plain' }),
+      '我的小說',
+    )
+    const zip = await JSZip.loadAsync(await blob.arrayBuffer())
+    expect(zip.file('[Content_Types].xml')).not.toBeNull()
+    const opf = zip.file('OEBPS/content.opf')
+    expect(opf).not.toBeNull()
+    const opfText = await opf!.async('string')
+    const xhtmlName = /href="([^"]+\.xhtml)"/.exec(opfText)?.[1]
+    expect(xhtmlName).toBeTruthy()
+    const xhtml = await zip.file('OEBPS/' + xhtmlName)!.async('string')
+    expect(xhtml).toContain('內容一。')
+    expect(xhtml).toContain('第一章 開始')
+  })
+})

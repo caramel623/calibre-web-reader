@@ -6,12 +6,19 @@ vi.mock('@capacitor/core', () => ({
 }))
 
 const customWrite = vi.hoisted(() =>
-  vi.fn(async () => 'content://tree/doc/testbook.epub'),
+  vi.fn(async (_treeUri: string, _name: string, _bytes: Uint8Array) => 'content://tree/doc/testbook.epub'),
 )
+const customRead = vi.hoisted(() => vi.fn(async () => new Blob([])))
 vi.mock('../src/storageDir', () => ({
   writeToCustomDir: customWrite,
-  readCustomFile: vi.fn(async () => new Blob([])),
+  readCustomFile: customRead,
   pickDirectory: vi.fn(),
+  listCustomFiles: vi.fn(async () => []),
+  pickFiles: vi.fn(async () => []),
+  createExportFile: vi.fn(),
+  pickImportFile: vi.fn(),
+  writeTextFile: vi.fn(),
+  readTextFile: vi.fn(),
 }))
 
 const fsWrites: { path: string; data: string }[] = []
@@ -42,7 +49,7 @@ vi.mock('@capacitor/preferences', () => ({
   },
 }))
 
-import { downloadBook } from '../src/download'
+import { downloadBook, importBookFile } from '../src/download'
 import {
   addBookmark,
   exportRecords,
@@ -79,6 +86,10 @@ beforeEach(() => {
   prefStore.clear()
   prefSetCount = 0
   httpGet.mockReset()
+  customWrite.mockClear()
+  customWrite.mockResolvedValue('content://tree/doc/testbook.epub')
+  customRead.mockReset()
+  customRead.mockResolvedValue(new Blob([]))
   vi.useRealTimers()
 })
 
@@ -225,6 +236,32 @@ describe('bookmarks and import/export', () => {
     const rec = await getBook('b9')
     expect(rec?.fraction).toBe(0.42)
     expect(rec?.bookmarks).toHaveLength(1)
+  })
+})
+
+describe('importBookFile', () => {
+  test('converts a TXT file to EPUB in internal storage', async () => {
+    customRead.mockResolvedValueOnce(
+      new Blob(['第一章 開始\n\n內容一。\n\n內容二。'], { type: 'text/plain' }),
+    )
+    const rec = await importBookFile('content://x/1', '我的小說.txt')
+    expect(rec.title).toBe('我的小說')
+    expect(rec.format).toBe('epub')
+    expect(rec.filePath).toMatch(/\.epub$/)
+    expect(fsWrites).toHaveLength(1)
+    expect(atob(fsWrites[0].data)).toContain('PK')
+  })
+
+  test('imports a PDF file as-is into the custom directory', async () => {
+    prefStore.set(
+      'settings',
+      JSON.stringify({ serverUrl: '', username: '', password: '', downloadDirUri: 'content://tree/root' }),
+    )
+    customRead.mockResolvedValueOnce(new Blob(['%PDF-1.4 fake'], { type: 'application/pdf' }))
+    const rec = await importBookFile('content://x/2', '文件資料.pdf')
+    expect(rec.format).toBe('pdf')
+    expect(rec.filePath).toBe('content://tree/doc/testbook.epub')
+    expect(customWrite.mock.calls[0][1]).toMatch(/\.pdf$/)
   })
 })
 
