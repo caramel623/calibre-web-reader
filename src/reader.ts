@@ -90,6 +90,9 @@ export async function openBook(
     const file = new File([book.blob], 'book.epub', { type: 'application/epub+zip' })
     await el.open(file)
     el.renderer.setAttribute('flow', 'paginated')
+    // One full screen = one page: foliate's vertical default packs 2 columns
+    // per screen height (half-height columns); force a single full-height column.
+    el.renderer.setAttribute('max-column-count', '1')
     el.renderer.setStyles(buildBookCss(currentPrefs))
     await el.init({ lastLocation: initialCfi, showTextStart: !initialCfi })
   }
