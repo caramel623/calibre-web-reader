@@ -56,6 +56,20 @@ export function canTurn(dir: 'prev' | 'next', atStart: boolean, atEnd: boolean):
   return dir === 'next' ? !atEnd : !atStart
 }
 
+export function configureRenderer(renderer: { setAttribute(name: string, value: string): void }) {
+  renderer.setAttribute('flow', 'paginated')
+  // One full screen = one page: foliate's vertical default packs 2 columns
+  // per screen height (half-height columns); force a single full-height column.
+  renderer.setAttribute('max-column-count', '1')
+  // foliate caps the text block at 720px (max-inline-size), which leaves big
+  // empty bands top/bottom in vertical mode. Lift the cap so only its 48px
+  // margin stays (about one floating-ball width on the e-reader).
+  renderer.setAttribute('max-inline-size', '2000px')
+  // foliate's default 7% gap becomes ~93px CSS side padding in vertical mode;
+  // 5% keeps the side blank about one floating-ball width too.
+  renderer.setAttribute('gap', '5%')
+}
+
 export async function openBook(
   container: HTMLElement,
   book: OpenBookInput,
@@ -151,10 +165,7 @@ export async function openBook(
     })
     const file = new File([book.blob], 'book.epub', { type: 'application/epub+zip' })
     await el.open(file)
-    el.renderer.setAttribute('flow', 'paginated')
-    // One full screen = one page: foliate's vertical default packs 2 columns
-    // per screen height (half-height columns); force a single full-height column.
-    el.renderer.setAttribute('max-column-count', '1')
+    configureRenderer(el.renderer)
     el.renderer.setStyles(buildBookCss(currentPrefs))
     await el.init({ lastLocation: initialCfi, showTextStart: !initialCfi })
   }
