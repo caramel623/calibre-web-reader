@@ -1,0 +1,150 @@
+package uk.caramel623.calibrewebreader;
+
+import android.app.Activity;
+import android.content.ContentResolver;
+import android.content.Intent;
+import android.database.Cursor;
+import android.net.Uri;
+import android.provider.DocumentsContract;
+import android.util.Base64;
+import androidx.activity.result.ActivityResult;
+import com.getcapacitor.annotation.ActivityCallback;
+import com.getcapacitor.JSObject;
+import com.getcapacitor.Plugin;
+import com.getcapacitor.PluginCall;
+import com.getcapacitor.PluginMethod;
+import com.getcapacitor.annotation.CapacitorPlugin;
+import java.io.ByteArrayOutputStream;
+import java.io.InputStream;
+import java.io.OutputStream;
+
+@CapacitorPlugin(name = "StorageDir")
+public class StorageDirPlugin extends Plugin {
+
+    @PluginMethod
+    public void pickDirectory(PluginCall call) {
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
+        intent.addFlags(
+            Intent.FLAG_GRANT_READ_URI_PERMISSION
+                | Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
+        );
+        startActivityForResult(call, intent, "onDirectoryPicked");
+    }
+
+    @ActivityCallback
+    public void onDirectoryPicked(PluginCall call, ActivityResult result) {
+        if (result.getResultCode() != Activity.RESULT_OK
+            || result.getData() == null
+            || result.getData().getData() == null) {
+            call.reject("cancelled");
+            return;
+        }
+        Uri treeUri = result.getData().getData();
+        try {
+            getContext()
+                .getContentResolver()
+                .takePersistableUriPermission(
+                    treeUri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                );
+        } catch (Exception ignored) {
+        }
+        JSObject ret = new JSObject();
+        ret.put("uri", treeUri.toString());
+        ret.put("path", treeUriToPath(treeUri));
+        call.resolve(ret);
+    }
+
+    static String treeUriToPath(Uri treeUri) {
+        String docId = DocumentsContract.getTreeDocumentId(treeUri);
+        int colon = docId.indexOf(':');
+        if (colon < 0) return docId;
+        String volume = docId.substring(0, colon);
+        String rest = docId.substring(colon + 1);
+        String suffix = rest.isEmpty() ? "" : "/" + rest;
+        if ("primary".equals(volume) || "home".equals(volume)) {
+            return "/storage/emulated/0" + suffix;
+        }
+        return "/storage/" + volume + suffix;
+    }
+
+    @PluginMethod
+    public void writeFile(PluginCall call) {
+        String treeUriStr = call.getString("treeUri");
+        String name = call.getString("name");
+        String dataB64 = call.getString("data");
+        if (treeUriStr == null || name == null || dataB64 == null) {
+            call.reject("missing arguments");
+            return;
+        }
+        try {
+            ContentResolver resolver = getContext().getContentResolver();
+            Uri treeUri = Uri.parse(treeUriStr);
+            String docId = DocumentsContract.getTreeDocumentId(treeUri);
+            Uri children = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, docId);
+            try (
+                Cursor cursor = resolver.query(
+                    children,
+                    new String[] {
+                        DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                        DocumentsContract.Document.COLUMN_DISPLAY_NAME
+                    },
+                    null,
+                    null,
+                    null
+                )
+            ) {
+                while (cursor != null && cursor.moveToNext()) {
+                    if (name.equals(cursor.getString(1))) {
+                        Uri existing = DocumentsContract.buildDocumentUriUsingTree(
+                            treeUri,
+                            cursor.getString(0)
+                        );
+                        DocumentsContract.deleteDocument(resolver, existing);
+                    }
+                }
+            }
+            Uri newDoc = DocumentsContract.createDocument(
+                resolver,
+                children,
+                "application/epub+zip",
+                name
+            );
+            if (newDoc == null) {
+                call.reject("createDocument failed");
+                return;
+            }
+            try (OutputStream os = resolver.openOutputStream(newDoc, "wt")) {
+                os.write(Base64.decode(dataB64, Base64.NO_WRAP));
+            }
+            JSObject ret = new JSObject();
+            ret.put("uri", newDoc.toString());
+            call.resolve(ret);
+        } catch (Exception e) {
+            call.reject(e.getMessage());
+        }
+    }
+
+    @PluginMethod
+    public void readFile(PluginCall call) {
+        String uriStr = call.getString("uri");
+        if (uriStr == null) {
+            call.reject("missing uri");
+            return;
+        }
+        try (
+            InputStream is = getContext().getContentResolver().openInputStream(Uri.parse(uriStr));
+            ByteArrayOutputStream bos = new ByteArrayOutputStream()
+        ) {
+            byte[] buf = new byte[8192];
+            int n;
+            while ((n = is.read(buf)) > 0) bos.write(buf, 0, n);
+            JSObject ret = new JSObject();
+            ret.put("data", Base64.encodeToString(bos.toByteArray(), Base64.NO_WRAP));
+            call.resolve(ret);
+        } catch (Exception e) {
+            call.reject(e.getMessage());
+        }
+    }
+}

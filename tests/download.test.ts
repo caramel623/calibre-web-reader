@@ -5,10 +5,23 @@ vi.mock('@capacitor/core', () => ({
   CapacitorHttp: { get: httpGet },
 }))
 
+const customWrite = vi.hoisted(() =>
+  vi.fn(async () => 'content://tree/doc/testbook.epub'),
+)
+vi.mock('../src/storageDir', () => ({
+  writeToCustomDir: customWrite,
+  readCustomFile: vi.fn(async () => new Blob([])),
+  pickDirectory: vi.fn(),
+}))
+
 const fsWrites: { path: string; data: string }[] = []
+const fsMkdirs: { path: string; recursive?: boolean }[] = []
 vi.mock('@capacitor/filesystem', () => ({
   Directory: { Data: 'DATA' },
   Filesystem: {
+    mkdir: vi.fn(async (opts: { path: string; recursive?: boolean }) => {
+      fsMkdirs.push({ path: opts.path, recursive: opts.recursive })
+    }),
     writeFile: vi.fn(async (opts: { path: string; data: string }) => {
       fsWrites.push({ path: opts.path, data: opts.data })
       return { uri: 'file:///' + opts.path }
@@ -51,6 +64,7 @@ function stubFetch(bytes: Uint8Array, ok = true, status = 200) {
 
 beforeEach(() => {
   fsWrites.length = 0
+  fsMkdirs.length = 0
   prefStore.clear()
   prefSetCount = 0
   httpGet.mockReset()
@@ -68,6 +82,33 @@ describe('downloadBook', () => {
     stubFetch(new Uint8Array([0x50, 0x4b, 3, 4]), false, 401)
     await expect(downloadBook(entry, creds)).rejects.toThrow(/401/)
     expect(fsWrites).toHaveLength(0)
+  })
+
+  test('creates the books directory before writing (fresh install)', async () => {
+    stubFetch(new Uint8Array([0x50, 0x4b, 3, 4, 1]))
+    await downloadBook(entry, creds)
+    expect(fsMkdirs).toEqual([{ path: 'books', recursive: true }])
+    expect(fsWrites).toHaveLength(1)
+  })
+
+  test('writes to the custom directory when one is configured', async () => {
+    prefStore.set(
+      'settings',
+      JSON.stringify({
+        serverUrl: '',
+        username: '',
+        password: '',
+        downloadDirUri: 'content://tree/root',
+        downloadDirPath: '/storage/emulated/0/Download/Books',
+      }),
+    )
+    customWrite.mockClear()
+    stubFetch(new Uint8Array([0x50, 0x4b, 3, 4, 9, 9]))
+    const rec = await downloadBook(entry, creds)
+    expect(customWrite).toHaveBeenCalledTimes(1)
+    expect(rec.filePath).toBe('content://tree/doc/testbook.epub')
+    expect(fsWrites).toHaveLength(0)
+    expect(fsMkdirs).toHaveLength(0)
   })
 
   test('saves a ZIP-magic payload and returns a book record', async () => {

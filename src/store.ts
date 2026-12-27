@@ -4,6 +4,8 @@ export interface Settings {
   serverUrl: string
   username: string
   password: string
+  downloadDirUri?: string
+  downloadDirPath?: string
 }
 
 export interface BookRecord {

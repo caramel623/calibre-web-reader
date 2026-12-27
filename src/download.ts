@@ -1,7 +1,9 @@
 import { CapacitorHttp } from '@capacitor/core'
 import { Directory, Filesystem } from '@capacitor/filesystem'
+import { base64ToBytes, bytesToBase64 } from './base64'
 import { basicAuthHeader, type Credentials, type OpdsEntry } from './opds'
-import { upsertBook, type BookRecord } from './store'
+import { readCustomFile, writeToCustomDir } from './storageDir'
+import { loadSettings, upsertBook, type BookRecord } from './store'
 
 export async function dataToBytes(data: unknown): Promise<Uint8Array<ArrayBuffer>> {
   const tag = Object.prototype.toString.call(data)
@@ -9,12 +11,7 @@ export async function dataToBytes(data: unknown): Promise<Uint8Array<ArrayBuffer
   if (ArrayBuffer.isView(data))
     return new Uint8Array(data.buffer, data.byteOffset, data.byteLength).slice()
   if (tag === '[object ArrayBuffer]') return new Uint8Array(data as ArrayBuffer)
-  if (typeof data === 'string') {
-    const bin = atob(data)
-    const bytes = new Uint8Array(bin.length)
-    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i)
-    return bytes
-  }
+  if (typeof data === 'string') return base64ToBytes(data)
   throw new Error('Unexpected HTTP response data')
 }
 
@@ -33,27 +30,27 @@ export function bookFilePath(id: string): string {
   return 'books/' + id.replace(/[^A-Za-z0-9._-]/g, '_') + '.epub'
 }
 
-function bytesToBase64(bytes: Uint8Array): string {
-  let bin = ''
-  const CHUNK = 0x8000
-  for (let i = 0; i < bytes.length; i += CHUNK) {
-    bin += String.fromCharCode(...bytes.subarray(i, i + CHUNK))
-  }
-  return btoa(bin)
-}
-
 export async function downloadBook(entry: OpdsEntry, creds: Credentials): Promise<BookRecord> {
   if (!entry.downloadUrl) throw new Error('Entry has no download link')
   const blob = await fetchBlobWithAuth(entry.downloadUrl, creds)
   const bytes = new Uint8Array(await blob.arrayBuffer())
   const isZip = bytes[0] === 0x50 && bytes[1] === 0x4b && bytes[2] === 0x03 && bytes[3] === 0x04
   if (!isZip) throw new Error('Downloaded data is not an EPUB (bad signature)')
-  const filePath = bookFilePath(entry.id)
-  await Filesystem.writeFile({
-    path: filePath,
-    directory: Directory.Data,
-    data: bytesToBase64(bytes),
-  })
+  const internalPath = bookFilePath(entry.id)
+  const settings = await loadSettings()
+  let filePath: string
+  if (settings.downloadDirUri) {
+    const name = internalPath.split('/').pop()!
+    filePath = await writeToCustomDir(settings.downloadDirUri, name, bytes)
+  } else {
+    filePath = internalPath
+    await Filesystem.mkdir({ path: 'books', directory: Directory.Data, recursive: true })
+    await Filesystem.writeFile({
+      path: filePath,
+      directory: Directory.Data,
+      data: bytesToBase64(bytes),
+    })
+  }
   const record: BookRecord = {
     id: entry.id,
     title: entry.title,
@@ -66,12 +63,9 @@ export async function downloadBook(entry: OpdsEntry, creds: Credentials): Promis
 }
 
 export async function readBookBlob(filePath: string): Promise<Blob> {
+  if (filePath.startsWith('content://')) return readCustomFile(filePath)
   const result = await Filesystem.readFile({ path: filePath, directory: Directory.Data })
-  if (typeof result.data === 'string') {
-    const bin = atob(result.data)
-    const bytes = new Uint8Array(bin.length)
-    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i)
-    return new Blob([bytes], { type: 'application/epub+zip' })
-  }
+  if (typeof result.data === 'string')
+    return new Blob([base64ToBytes(result.data)], { type: 'application/epub+zip' })
   return result.data
 }

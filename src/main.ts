@@ -12,6 +12,7 @@ import {
   type OpdsFeed,
 } from './opds'
 import { openBook, type ReaderHandle, type ReaderPrefs } from './reader'
+import { pickDirectory } from './storageDir'
 import { bindVolumeKeys, setVolumeKeysEnabled } from './volume'
 import {
   flushProgressSave,
@@ -409,6 +410,14 @@ async function showSettingsScreen() {
           <label for="password">密碼</label>
           <input id="password" type="password" autocomplete="current-password" value="${esc(s.password)}" />
         </div>
+        <div class="field">
+          <label for="downloadDir">電子書下載目錄</label>
+          <input id="downloadDir" readonly placeholder="App 內部目錄（預設）" value="${esc(s.downloadDirPath ?? '')}" />
+          <div class="actions">
+            <button type="button" id="pick-dir-btn">選擇目錄</button>
+            <button type="button" id="clear-dir-btn" ${s.downloadDirUri ? '' : 'hidden'}>清除（改用內部目錄）</button>
+          </div>
+        </div>
         <div class="actions">
           <button type="submit" class="primary">儲存設定</button>
           <button type="button" id="test-btn">測試連線</button>
@@ -425,10 +434,34 @@ async function showSettingsScreen() {
 
   const form = app.querySelector<HTMLFormElement>('#settings-form')!
   const status = app.querySelector<HTMLElement>('#status')!
+  let pendingDir: { uri: string; path: string } | null = s.downloadDirUri
+    ? { uri: s.downloadDirUri, path: s.downloadDirPath ?? '' }
+    : null
   const readForm = () => ({
     serverUrl: normalizeServerUrl(app.querySelector<HTMLInputElement>('#serverUrl')!.value),
     username: app.querySelector<HTMLInputElement>('#username')!.value.trim(),
     password: app.querySelector<HTMLInputElement>('#password')!.value,
+    downloadDirUri: pendingDir?.uri,
+    downloadDirPath: pendingDir?.path,
+  })
+
+  app.querySelector('#pick-dir-btn')?.addEventListener('click', async () => {
+    const picked = await pickDirectory()
+    if (!picked) {
+      status.className = 'status'
+      status.textContent = '未選擇目錄（或目前平台不支援）。'
+      return
+    }
+    pendingDir = picked
+    app.querySelector<HTMLInputElement>('#downloadDir')!.value = picked.path
+    app.querySelector<HTMLButtonElement>('#clear-dir-btn')!.hidden = false
+    status.className = 'status ok'
+    status.textContent = '已選擇目錄，記得按「儲存設定」。'
+  })
+  app.querySelector('#clear-dir-btn')?.addEventListener('click', () => {
+    pendingDir = null
+    app.querySelector<HTMLInputElement>('#downloadDir')!.value = ''
+    app.querySelector<HTMLButtonElement>('#clear-dir-btn')!.hidden = true
   })
 
   form.addEventListener('submit', async (e) => {
