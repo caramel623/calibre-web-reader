@@ -6,6 +6,7 @@ export interface OpdsEntry {
   authors: string[]
   coverUrl?: string
   downloadUrl?: string
+  navUrl?: string
 }
 
 export interface OpdsFeed {
@@ -55,22 +56,32 @@ export function parseOpdsFeed(xml: string): OpdsFeed {
     const title = childText(entry, 'title')
     let coverUrl: string | undefined
     let downloadUrl: string | undefined
+    let navUrl: string | undefined
     for (const link of children(entry, 'link')) {
       const rel = link.getAttribute('rel') ?? ''
       const type = link.getAttribute('type') ?? ''
       const href = link.getAttribute('href') ?? undefined
       if (!href) continue
       if (!coverUrl && rel.includes('image/thumbnail')) coverUrl = href
-      if (!downloadUrl && (type === 'application/epub+zip' || rel.includes('acquisition'))) {
-        downloadUrl = href
+      if (!downloadUrl && type === 'application/epub+zip') downloadUrl = href
+      if (!navUrl && type.includes('atom+xml')) navUrl = href
+    }
+    // Entries whose only acquisition link is a navigation catalog have no
+    // downloadable file; navUrl above already captured it. Fall back to a
+    // rel=acquisition link only when it is not an atom catalog.
+    if (!downloadUrl && !navUrl) {
+      for (const link of children(entry, 'link')) {
+        const rel = link.getAttribute('rel') ?? ''
+        const href = link.getAttribute('href') ?? undefined
+        if (href && rel.includes('acquisition')) downloadUrl = href
       }
     }
     const authors = children(entry, 'author').flatMap((a) => {
       const name = childText(a, 'name')
       return name ? [name] : []
     })
-    const id = childText(entry, 'id') || hashId(downloadUrl ?? title)
-    return { id, title, authors, coverUrl, downloadUrl }
+    const id = childText(entry, 'id') || hashId(downloadUrl ?? navUrl ?? title)
+    return { id, title, authors, coverUrl, downloadUrl, navUrl }
   })
 
   return { title: childText(feed, 'title'), nextUrl, searchUrl, entries }

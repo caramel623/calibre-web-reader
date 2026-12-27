@@ -22,4 +22,9 @@
     <title>沒有下載連結的條目</title>
     <author><name>作者丁</name></author>
   </entry>
+  <entry>
+    <id>urn:opds:nav:popular</id>
+    <title>熱門書籍</title>
+    <link rel="http://opds-spec.org/acquisition" type="application/atom+xml;profile=opds-catalog;kind=navigation" href="/opds/nav/popular" />
+  </entry>
 </feed>

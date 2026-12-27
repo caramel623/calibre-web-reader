@@ -86,4 +86,10 @@ describe('parseOpdsFeed', () => {
     expect(feed.entries[2].id).toBe('urn:uuid:ccc')
     expect(feed.entries[2].downloadUrl).toBeUndefined()
   })
+
+  test('parses navigation links for catalog entries', () => {
+    expect(feed.entries[3].navUrl).toBe('/opds/nav/popular')
+    expect(feed.entries[3].downloadUrl).toBeUndefined()
+    expect(feed.entries[0].navUrl).toBeUndefined()
+  })
 })

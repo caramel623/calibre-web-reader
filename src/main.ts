@@ -189,6 +189,7 @@ async function showShelf() {
       <div class="topbar">
         <h1>書庫</h1>
         <span class="spacer"></span>
+        <button id="feed-back" hidden>← 返回</button>
         <button id="goto-settings">設定</button>
       </div>
       <div class="search-row">
@@ -208,6 +209,11 @@ async function showShelf() {
     status.textContent = text
   }
   app.querySelector('#goto-settings')!.addEventListener('click', () => void showSettingsScreen())
+  let currentFeedUrl = base
+  const feedStack: string[] = []
+  const updateBackButton = () => {
+    app.querySelector<HTMLButtonElement>('#feed-back')!.hidden = feedStack.length === 0
+  }
 
   const openRecord = async (id: string, filePath: string) => {
     setStatus('開啟中…')
@@ -262,7 +268,7 @@ async function showShelf() {
           <span class="title">${esc(e.title)}</span>
           <span class="authors">${esc(e.authors.join('、'))}</span>
         </span>
-        <span class="badge">${downloaded.has(e.id) ? '讀取' : '下載'}</span>
+        <span class="badge">${e.navUrl && !e.downloadUrl ? '瀏覽' : downloaded.has(e.id) ? '讀取' : '下載'}</span>
       </button>`,
       )
       .join('')
@@ -270,6 +276,16 @@ async function showShelf() {
       btn.addEventListener('click', async () => {
         const entry = onlineEntries[Number((btn as HTMLElement).dataset.idx)]
         if (!entry) return
+        if (entry.navUrl && !entry.downloadUrl) {
+          feedStack.push(currentFeedUrl)
+          try {
+            await loadFeed(entry.navUrl, true)
+          } catch (err) {
+            feedStack.pop()
+            setStatus(`載入失敗：${err instanceof Error ? err.message : String(err)}`, 'error')
+          }
+          return
+        }
         const existing = await getBook(entry.id)
         if (existing?.filePath) {
           await openRecord(entry.id, existing.filePath)
@@ -299,6 +315,8 @@ async function showShelf() {
   const loadFeed = async (url: string, replace: boolean) => {
     setStatus('連線中…')
     const feed: OpdsFeed = await fetchOpds(resolveUrl(url, base), creds)
+    currentFeedUrl = url
+    updateBackButton()
     shelfNextUrl = feed.nextUrl
     shelfSearchUrl = feed.searchUrl
     onlineEntries = replace ? feed.entries : [...onlineEntries, ...feed.entries]
@@ -306,6 +324,16 @@ async function showShelf() {
     app.querySelector<HTMLButtonElement>('#more-btn')!.hidden = !shelfNextUrl
     setStatus('')
   }
+
+  app.querySelector('#feed-back')!.addEventListener('click', async () => {
+    const prev = feedStack.pop()
+    if (!prev) return
+    try {
+      await loadFeed(prev, true)
+    } catch (err) {
+      setStatus(`載入失敗：${err instanceof Error ? err.message : String(err)}`, 'error')
+    }
+  })
 
   app.querySelector('#more-btn')!.addEventListener('click', async () => {
     if (!shelfNextUrl) return
@@ -323,6 +351,7 @@ async function showShelf() {
       setStatus('伺服器未提供搜尋功能。', 'error')
       return
     }
+    feedStack.length = 0
     try {
       await loadFeed(shelfSearchUrl.replace('{searchTerms}', encodeURIComponent(q)), true)
     } catch (err) {
