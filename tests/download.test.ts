@@ -9,11 +9,16 @@ const customWrite = vi.hoisted(() =>
   vi.fn(async (_treeUri: string, _name: string, _bytes: Uint8Array) => 'content://tree/doc/testbook.epub'),
 )
 const customRead = vi.hoisted(() => vi.fn(async () => new Blob([])))
+const customList = vi.hoisted(() =>
+  vi.fn(async (_treeUri: string) => [] as { uri: string; name: string }[]),
+)
+const customDelete = vi.hoisted(() => vi.fn(async (_uri: string) => {}))
 vi.mock('../src/storageDir', () => ({
   writeToCustomDir: customWrite,
   readCustomFile: customRead,
   pickDirectory: vi.fn(),
-  listCustomFiles: vi.fn(async () => []),
+  listCustomFiles: customList,
+  deleteCustomFile: customDelete,
   pickFiles: vi.fn(async () => []),
   createExportFile: vi.fn(),
   pickImportFile: vi.fn(),
@@ -49,12 +54,13 @@ vi.mock('@capacitor/preferences', () => ({
   },
 }))
 
-import { downloadBook, importBookFile } from '../src/download'
+import { downloadBook, fetchBlobWithAuth, importBookFile, scanCustomLibrary } from '../src/download'
 import {
   addBookmark,
   exportRecords,
   flushProgressSave,
   getBook,
+  getBooks,
   importRecords,
   loadReaderPrefs,
   mergeImportedBooks,
@@ -90,6 +96,9 @@ beforeEach(() => {
   customWrite.mockResolvedValue('content://tree/doc/testbook.epub')
   customRead.mockReset()
   customRead.mockResolvedValue(new Blob([]))
+  customList.mockReset()
+  customList.mockResolvedValue([])
+  customDelete.mockClear()
   vi.useRealTimers()
 })
 
@@ -240,6 +249,34 @@ describe('bookmarks and import/export', () => {
 })
 
 describe('importBookFile', () => {
+  test('rejects an .epub that is not a ZIP archive', async () => {
+    customRead.mockResolvedValueOnce(new Blob(['<html>login</html>'], { type: 'text/html' }))
+    await expect(importBookFile('content://x/bad', '假的.epub')).rejects.toThrow(/EPUB/)
+    expect(fsWrites).toHaveLength(0)
+  })
+
+  test('rejects a .pdf without a PDF header', async () => {
+    customRead.mockResolvedValueOnce(new Blob(['not a pdf'], { type: 'application/octet-stream' }))
+    await expect(importBookFile('content://x/bad', '假的.pdf')).rejects.toThrow(/PDF/)
+    expect(fsWrites).toHaveLength(0)
+  })
+
+  test('gives two same-name imports distinct stored file names', async () => {
+    prefStore.set(
+      'settings',
+      JSON.stringify({ serverUrl: '', username: '', password: '', downloadDirUri: 'content://tree/root' }),
+    )
+    customRead
+      .mockResolvedValueOnce(new Blob(['%PDF-1.4 one'], { type: 'application/pdf' }))
+      .mockResolvedValueOnce(new Blob(['%PDF-1.4 two'], { type: 'application/pdf' }))
+    await importBookFile('content://x/1', '第1卷.pdf')
+    await importBookFile('content://x/2', '第1卷.pdf')
+    const names = customWrite.mock.calls.map((c) => c[1])
+    expect(names).toHaveLength(2)
+    expect(names[0]).not.toBe(names[1])
+    expect(names[0]).toMatch(/^第1卷.*\.pdf$/)
+  })
+
   test('converts a TXT file to EPUB in internal storage', async () => {
     customRead.mockResolvedValueOnce(
       new Blob(['第一章 開始\n\n內容一。\n\n內容二。'], { type: 'text/plain' }),
@@ -262,6 +299,78 @@ describe('importBookFile', () => {
     expect(rec.format).toBe('pdf')
     expect(rec.filePath).toBe('content://tree/doc/testbook.epub')
     expect(customWrite.mock.calls[0][1]).toMatch(/\.pdf$/)
+  })
+})
+
+describe('scanCustomLibrary', () => {
+  const setDir = () =>
+    prefStore.set(
+      'settings',
+      JSON.stringify({ serverUrl: '', username: '', password: '', downloadDirUri: 'content://tree/root' }),
+    )
+
+  test('imports PDF and skips already-imported paths', async () => {
+    setDir()
+    customList.mockResolvedValueOnce([
+      { uri: 'content://tree/a.pdf', name: 'A.pdf' },
+      { uri: 'content://tree/b.pdf', name: 'B.pdf' },
+    ])
+    await upsertBook({ id: 'old', title: 'A', filePath: 'content://tree/a.pdf', format: 'pdf' })
+    const added = await scanCustomLibrary()
+    expect(added.map((r) => r.title)).toEqual(['B'])
+    expect(added[0].format).toBe('pdf')
+    expect(added[0].filePath).toBe('content://tree/b.pdf')
+    expect(added[0].id.startsWith('file:')).toBe(true)
+  })
+
+  test('skips a TXT when an EPUB with the same base name already exists', async () => {
+    setDir()
+    customList.mockResolvedValueOnce([
+      { uri: 'content://tree/x.txt', name: '書.txt' },
+      { uri: 'content://tree/x.epub', name: '書.epub' },
+    ])
+    const added = await scanCustomLibrary()
+    expect(added.map((r) => r.filePath)).toEqual(['content://tree/x.epub'])
+    expect(customRead).not.toHaveBeenCalled()
+  })
+
+  test('converts a lone TXT to EPUB and records the new EPUB path', async () => {
+    setDir()
+    customList.mockResolvedValueOnce([{ uri: 'content://tree/t.txt', name: '小說.txt' }])
+    customRead.mockResolvedValueOnce(new Blob(['第一章 開始\n\n內容。'], { type: 'text/plain' }))
+    customWrite.mockResolvedValueOnce('content://tree/doc/convert.epub')
+    const added = await scanCustomLibrary()
+    expect(added.map((r) => r.title)).toEqual(['小說'])
+    expect(added[0].filePath).toBe('content://tree/doc/convert.epub')
+    expect(added[0].format).toBe('epub')
+    expect(customWrite.mock.calls[0][1]).toBe('小說.epub')
+  })
+
+  test('drops scanned file: records whose file is no longer in the folder', async () => {
+    setDir()
+    await upsertBook({ id: 'file:gone', title: '不見了', filePath: 'content://tree/gone.epub' })
+    await upsertBook({ id: 'manual:keep', title: '手動', filePath: 'content://tree/manual.epub' })
+    await upsertBook({ id: 'urn:keep', title: 'OPDS', filePath: 'content://tree/opds.epub' })
+    customList.mockResolvedValueOnce([])
+    await scanCustomLibrary()
+    expect((await getBooks()).map((b) => b.id)).toEqual(['manual:keep', 'urn:keep'])
+  })
+
+  test('keeps everything when listing fails or no folder is set', async () => {
+    prefStore.clear()
+    await upsertBook({ id: 'file:x', title: 'X', filePath: 'content://tree/x.epub' })
+    await scanCustomLibrary()
+    expect((await getBooks()).map((b) => b.id)).toEqual(['file:x'])
+  })
+})
+
+describe('fetchBlobWithAuth', () => {
+  test('sends Authorization only to the server origin', async () => {
+    httpGet.mockResolvedValue({ status: 200, data: new Uint8Array([1, 2, 3]), headers: {}, url: 'x' })
+    await fetchBlobWithAuth('https://cdn.example/cover.jpg', creds, 'https://book.example/opds')
+    await fetchBlobWithAuth('https://book.example/cover.jpg', creds, 'https://book.example/opds')
+    expect(httpGet.mock.calls[0][0].headers).toEqual({})
+    expect(httpGet.mock.calls[1][0].headers.Authorization).toMatch(/^Basic /)
   })
 })
 

@@ -16,7 +16,9 @@ import {
   createShelf,
   deleteShelf,
   getBook,
+  getBooks,
   loadShelves,
+  removeBooks,
   renameShelf,
   saveShelves,
   upsertBook,
@@ -54,5 +56,13 @@ describe('shelf helpers', () => {
   test('shelves persist through preferences', async () => {
     await saveShelves([{ id: 's1', name: '想讀' }])
     expect(await loadShelves()).toEqual([{ id: 's1', name: '想讀' }])
+  })
+
+  test('removeBooks drops only the given ids', async () => {
+    await upsertBook({ id: 'a', title: 'A' })
+    await upsertBook({ id: 'b', title: 'B' })
+    await upsertBook({ id: 'c', title: 'C' })
+    await removeBooks(['b'])
+    expect((await getBooks()).map((b) => b.id)).toEqual(['a', 'c'])
   })
 })

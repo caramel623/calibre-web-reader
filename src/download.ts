@@ -1,10 +1,27 @@
 import { CapacitorHttp } from '@capacitor/core'
 import { Directory, Filesystem } from '@capacitor/filesystem'
 import { base64ToBytes, bytesToBase64 } from './base64'
+import { hashString } from './hash'
 import { basicAuthHeader, type Credentials, type OpdsEntry } from './opds'
-import { listCustomFiles, readCustomFile, writeToCustomDir } from './storageDir'
-import { loadSettings, upsertBook, getBooks, type BookRecord } from './store'
+import { deleteCustomFile, listCustomFiles, readCustomFile, writeToCustomDir } from './storageDir'
+import { loadSettings, removeBooks, upsertBook, getBooks, type BookRecord } from './store'
 import { convertTxtToEpub } from './txt'
+
+export function sameOrigin(a: string, b: string): boolean {
+  try {
+    return new URL(a).origin === new URL(b).origin
+  } catch {
+    return false
+  }
+}
+
+export function isZipBytes(bytes: Uint8Array): boolean {
+  return bytes[0] === 0x50 && bytes[1] === 0x4b && bytes[2] === 0x03 && bytes[3] === 0x04
+}
+
+function isPdfBytes(bytes: Uint8Array): boolean {
+  return bytes[0] === 0x25 && bytes[1] === 0x50 && bytes[2] === 0x44 && bytes[3] === 0x46 && bytes[4] === 0x2d
+}
 
 export async function dataToBytes(data: unknown): Promise<Uint8Array<ArrayBuffer>> {
   const tag = Object.prototype.toString.call(data)
@@ -16,10 +33,17 @@ export async function dataToBytes(data: unknown): Promise<Uint8Array<ArrayBuffer
   throw new Error('Unexpected HTTP response data')
 }
 
-export async function fetchBlobWithAuth(url: string, creds: Credentials): Promise<Blob> {
+export async function fetchBlobWithAuth(
+  url: string,
+  creds: Credentials,
+  authBase?: string,
+): Promise<Blob> {
+  // Only send credentials to the server itself; feed links may point elsewhere.
+  // No authBase means the caller already vetted the URL (older call convention).
+  const allowAuth = authBase ? sameOrigin(url, authBase) : true
   const res = await CapacitorHttp.get({
     url,
-    headers: { Authorization: basicAuthHeader(creds) },
+    headers: allowAuth ? { Authorization: basicAuthHeader(creds) } : {},
     responseType: 'blob',
   })
   if (res.status < 200 || res.status >= 300) throw new Error(`Download failed: ${res.status}`)
@@ -33,10 +57,10 @@ export function bookFilePath(id: string): string {
 
 export async function downloadBook(entry: OpdsEntry, creds: Credentials): Promise<BookRecord> {
   if (!entry.downloadUrl) throw new Error('Entry has no download link')
-  const blob = await fetchBlobWithAuth(entry.downloadUrl, creds)
+  const settings = await loadSettings()
+  const blob = await fetchBlobWithAuth(entry.downloadUrl, creds, settings.serverUrl)
   const bytes = new Uint8Array(await blob.arrayBuffer())
-  const isZip = bytes[0] === 0x50 && bytes[1] === 0x4b && bytes[2] === 0x03 && bytes[3] === 0x04
-  if (!isZip) throw new Error('Downloaded data is not an EPUB (bad signature)')
+  if (!isZipBytes(bytes)) throw new Error('Downloaded data is not an EPUB (bad signature)')
   const internalPath = bookFilePath(entry.id)
   const writeInternal = async (): Promise<string> => {
     await Filesystem.mkdir({ path: 'books', directory: Directory.Data, recursive: true })
@@ -47,7 +71,6 @@ export async function downloadBook(entry: OpdsEntry, creds: Credentials): Promis
     })
     return internalPath
   }
-  const settings = await loadSettings()
   let filePath: string
   if (settings.downloadDirUri) {
     try {
@@ -72,12 +95,6 @@ export async function downloadBook(entry: OpdsEntry, creds: Credentials): Promis
   return record
 }
 
-function hashString(s: string): string {
-  let h = 5381
-  for (let i = 0; i < s.length; i++) h = ((h << 5) + h + s.charCodeAt(i)) >>> 0
-  return h.toString(16)
-}
-
 function sanitizeName(name: string): string {
   return name.replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_').trim() || 'book'
 }
@@ -93,7 +110,8 @@ async function storeBookBytes(
       ? crypto.randomUUID()
       : `${Date.now()}-${Math.floor(Math.random() * 1e9)}`
   const id = 'manual:' + uuid
-  const fileName = sanitizeName(baseName) + '.' + ext
+  // Unique suffix so two imports with the same file name never overwrite each other.
+  const fileName = `${sanitizeName(baseName)}-${id.slice(-6)}.${ext}`
   const settings = await loadSettings()
   let filePath: string
   if (settings.downloadDirUri) {
@@ -131,9 +149,28 @@ export async function importBookFile(uri: string, name: string): Promise<BookRec
     return storeBookBytes(bytes, base, 'epub', 'epub')
   }
   const bytes = new Uint8Array(await blob.arrayBuffer())
-  if (ext === 'pdf') return storeBookBytes(bytes, base, 'pdf', 'pdf')
-  if (ext === 'epub' || ext === 'zip') return storeBookBytes(bytes, base, 'epub', 'epub')
+  if (ext === 'pdf') {
+    if (!isPdfBytes(bytes)) throw new Error('這不是有效的 PDF 檔案')
+    return storeBookBytes(bytes, base, 'pdf', 'pdf')
+  }
+  if (ext === 'epub' || ext === 'zip') {
+    if (!isZipBytes(bytes)) throw new Error('這不是有效的 EPUB 檔案')
+    return storeBookBytes(bytes, base, 'epub', 'epub')
+  }
   throw new Error(`不支援的檔案格式：${ext || '(無副檔名)'}`)
+}
+
+export async function deleteLocalBook(record: BookRecord): Promise<void> {
+  const path = record.filePath
+  if (path) {
+    try {
+      if (path.startsWith('content://')) await deleteCustomFile(path)
+      else await Filesystem.deleteFile({ path, directory: Directory.Data })
+    } catch {
+      // already gone (or file lives outside our reach); still drop the record
+    }
+  }
+  await removeBooks([record.id])
 }
 
 export async function scanCustomLibrary(): Promise<BookRecord[]> {
@@ -147,6 +184,11 @@ export async function scanCustomLibrary(): Promise<BookRecord[]> {
     return []
   }
   const existing = await getBooks()
+  const listed = new Set(files.map((f) => f.uri))
+  const stale = existing
+    .filter((b) => b.id.startsWith('file:') && b.filePath && !listed.has(b.filePath))
+    .map((b) => b.id)
+  if (stale.length) await removeBooks(stale)
   const byPath = new Set(existing.map((b) => b.filePath))
   const epubNames = new Set(
     files.filter((f) => f.name.toLowerCase().endsWith('.epub')).map((f) => f.name.toLowerCase()),
@@ -194,7 +236,7 @@ export async function scanCustomLibrary(): Promise<BookRecord[]> {
 export async function readBookBlob(filePath: string): Promise<Blob> {
   if (filePath.startsWith('content://')) return readCustomFile(filePath)
   const result = await Filesystem.readFile({ path: filePath, directory: Directory.Data })
-  if (typeof result.data === 'string')
-    return new Blob([base64ToBytes(result.data)], { type: 'application/epub+zip' })
+  const type = filePath.toLowerCase().endsWith('.pdf') ? 'application/pdf' : 'application/epub+zip'
+  if (typeof result.data === 'string') return new Blob([base64ToBytes(result.data)], { type })
   return result.data
 }

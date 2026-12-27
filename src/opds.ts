@@ -1,4 +1,5 @@
 import { CapacitorHttp } from '@capacitor/core'
+import { hashString } from './hash'
 
 export interface OpdsEntry {
   id: string
@@ -19,12 +20,6 @@ export interface OpdsFeed {
 export interface Credentials {
   username: string
   password: string
-}
-
-function hashId(text: string): string {
-  let h = 5381
-  for (let i = 0; i < text.length; i++) h = ((h << 5) + h + text.charCodeAt(i)) >>> 0
-  return 'urlhash:' + h.toString(16)
 }
 
 function children(el: Element, localName: string): Element[] {
@@ -80,7 +75,7 @@ export function parseOpdsFeed(xml: string): OpdsFeed {
       const name = childText(a, 'name')
       return name ? [name] : []
     })
-    const id = childText(entry, 'id') || hashId(downloadUrl ?? navUrl ?? title)
+    const id = childText(entry, 'id') || 'urlhash:' + hashString(downloadUrl ?? navUrl ?? title)
     return { id, title, authors, coverUrl, downloadUrl, navUrl }
   })
 

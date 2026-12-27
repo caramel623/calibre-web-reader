@@ -20,26 +20,26 @@ const HEADING =
   /^(第[一二三四五六七八九十百千零〇0-9]+[章回節卷話篇集](\s.*|[:：].*)?|序章(\s.*)?|序幕(\s.*)?|終章(\s.*)?|尾聲|後記|番外.*|Chapter\s+.*|EX\d+.*)$/
 
 export function splitTxtChapters(text: string): TxtChapter[] {
-  const blocks = text
+  // One non-empty line = one paragraph; any standing-alone heading line opens
+  // a chapter, whether or not blank lines surround it.
+  const lines = text
     .replace(/\r\n?/g, '\n')
-    .split(/\n\s*\n/)
-    .map((b) => b.trim())
-    .filter(Boolean)
+    .split('\n')
+    .map((l) => l.trim())
   const chapters: TxtChapter[] = []
   let cur: TxtChapter | null = null
-  for (const block of blocks) {
-    const lines = block.split('\n').map((l) => l.trim()).filter(Boolean)
-    if (!lines.length) continue
-    if (HEADING.test(lines[0]) && lines.length <= 2) {
-      cur = { title: lines[0], paragraphs: lines[1] ? [lines[1]] : [] }
+  for (const line of lines) {
+    if (!line) continue
+    if (HEADING.test(line)) {
+      cur = { title: line, paragraphs: [] }
       chapters.push(cur)
       continue
     }
     if (!cur) {
-      cur = { title: lines[0].slice(0, 20) || '內文', paragraphs: [] }
+      cur = { title: '內文', paragraphs: [] }
       chapters.push(cur)
     }
-    cur.paragraphs.push(lines.join(''))
+    cur.paragraphs.push(line)
   }
   if (!chapters.length) return [{ title: '內文', paragraphs: [] }]
   const out: TxtChapter[] = []

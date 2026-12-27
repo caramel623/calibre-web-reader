@@ -78,11 +78,20 @@ export async function saveShelves(shelves: Shelf[]): Promise<void> {
   await Preferences.set({ key: SHELVES_KEY, value: JSON.stringify(shelves) })
 }
 
+export async function updateBooks(fn: (books: BookRecord[]) => BookRecord[]): Promise<void> {
+  await saveBooks(fn(await loadBooks()))
+}
+
+export async function removeBooks(ids: string[]): Promise<void> {
+  const drop = new Set(ids)
+  await updateBooks((books) => books.filter((b) => !drop.has(b.id)))
+}
+
 export async function assignBookShelf(bookId: string, shelfId: string, on: boolean): Promise<void> {
-  const rec = await getBook(bookId)
-  if (!rec) return
-  const [updated] = setBookShelves([rec], bookId, shelfId, on)
-  await upsertBook(updated)
+  await updateBooks((books) => {
+    if (!books.some((b) => b.id === bookId)) return books
+    return setBookShelves(books, bookId, shelfId, on)
+  })
 }
 
 export type ReaderTheme = 'paper' | 'sepia' | 'night'

@@ -15,6 +15,7 @@ interface StorageDirPlugin {
   pickDirectory(): Promise<PickedDirectory>
   writeFile(options: { treeUri: string; name: string; data: string }): Promise<{ uri: string }>
   readFile(options: { uri: string }): Promise<{ data: string }>
+  deleteFile(options: { uri: string }): Promise<void>
   createFile(options: { name: string }): Promise<PickedDirectory>
   pickFile(): Promise<{ uri: string }>
   writeText(options: { uri: string; text: string }): Promise<void>
@@ -50,6 +51,10 @@ export async function writeToCustomDir(
 export async function readCustomFile(uri: string): Promise<Blob> {
   const { data } = await getPlugin().readFile({ uri })
   return new Blob([base64ToBytes(data)], { type: 'application/epub+zip' })
+}
+
+export async function deleteCustomFile(uri: string): Promise<void> {
+  await getPlugin().deleteFile({ uri })
 }
 
 export async function createExportFile(name: string): Promise<PickedDirectory | null> {

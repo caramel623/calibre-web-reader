@@ -18,10 +18,6 @@ public class VolumeKeysPlugin extends Plugin {
         call.resolve();
     }
 
-    public boolean isEnabled() {
-        return enabled;
-    }
-
     /** Returns true when the event was consumed as a page turn. */
     public boolean handleKeyEvent(KeyEvent event) {
         if (!enabled) return false;

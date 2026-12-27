@@ -52,12 +52,14 @@ public class StorageDirPlugin extends Plugin {
         }
         JSObject ret = new JSObject();
         ret.put("uri", treeUri.toString());
-        ret.put("path", treeUriToPath(treeUri));
+        ret.put("path", uriToPath(treeUri, true));
         call.resolve(ret);
     }
 
-    static String treeUriToPath(Uri treeUri) {
-        String docId = DocumentsContract.getTreeDocumentId(treeUri);
+    static String uriToPath(Uri uri, boolean tree) {
+        String docId = tree
+            ? DocumentsContract.getTreeDocumentId(uri)
+            : DocumentsContract.getDocumentId(uri);
         int colon = docId.indexOf(':');
         if (colon < 0) return docId;
         String volume = docId.substring(0, colon);
@@ -148,7 +150,7 @@ public class StorageDirPlugin extends Plugin {
         Uri uri = result.getData().getData();
         JSObject ret = new JSObject();
         ret.put("uri", uri.toString());
-        ret.put("path", documentUriToPath(uri));
+        ret.put("path", uriToPath(uri, false));
         call.resolve(ret);
     }
 
@@ -173,17 +175,22 @@ public class StorageDirPlugin extends Plugin {
         call.resolve(ret);
     }
 
-    static String documentUriToPath(Uri uri) {
-        String docId = DocumentsContract.getDocumentId(uri);
-        int colon = docId.indexOf(':');
-        if (colon < 0) return docId;
-        String volume = docId.substring(0, colon);
-        String rest = docId.substring(colon + 1);
-        String suffix = rest.isEmpty() ? "" : "/" + rest;
-        if ("primary".equals(volume) || "home".equals(volume)) {
-            return "/storage/emulated/0" + suffix;
+    @PluginMethod
+    public void deleteFile(PluginCall call) {
+        String uriStr = call.getString("uri");
+        if (uriStr == null) {
+            call.reject("missing uri");
+            return;
         }
-        return "/storage/" + volume + suffix;
+        try {
+            DocumentsContract.deleteDocument(
+                getContext().getContentResolver(),
+                Uri.parse(uriStr)
+            );
+            call.resolve();
+        } catch (Exception e) {
+            call.reject(e.getMessage());
+        }
     }
 
     @PluginMethod

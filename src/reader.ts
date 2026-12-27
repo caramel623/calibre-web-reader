@@ -42,7 +42,6 @@ export interface ReaderHandle {
   nextChapter(): Promise<void>
   currentCfi(): string | undefined
   currentChapterLabel(): string
-  setVertical(on: boolean): Promise<void>
   applyPrefs(p: ReaderPrefs): Promise<void>
   toc(): { label: string; href: string }[]
   destroy(): void
@@ -50,8 +49,11 @@ export interface ReaderHandle {
 
 export interface OpenBookInput {
   blob: Blob
-  id: string
   initialCfi?: string
+}
+
+export function canTurn(dir: 'prev' | 'next', atStart: boolean, atEnd: boolean): boolean {
+  return dir === 'next' ? !atEnd : !atStart
 }
 
 export async function openBook(
@@ -80,22 +82,46 @@ export async function openBook(
   // produces no relocation within 5s, remount at the last known CFI.
   let turnTimer: ReturnType<typeof setTimeout> | undefined
   let turnBaseCfi: string | undefined
+  const remountNow = () => {
+    if (destroyed || !view) return
+    if (turnTimer) {
+      clearTimeout(turnTimer)
+      turnTimer = undefined
+    }
+    const cfi = view.lastLocation?.cfi
+    view.close()
+    void mount(cfi)
+  }
   const armWatchdog = () => {
     if (turnTimer) clearTimeout(turnTimer)
     turnBaseCfi = view?.lastLocation?.cfi
     turnTimer = setTimeout(() => {
       turnTimer = undefined
-      if (destroyed || !view) return
-      const cfi = view.lastLocation?.cfi
-      console.log('[reader] turn watchdog remount at', cfi)
-      view.close()
-      void mount(cfi)
+      console.log('[reader] turn watchdog remount at', view?.lastLocation?.cfi)
+      remountNow()
     }, 5000)
   }
   const disarmIfMoved = (cfi?: string) => {
     if (turnTimer && cfi && cfi !== turnBaseCfi) {
       clearTimeout(turnTimer)
       turnTimer = undefined
+    }
+  }
+  const pageBoundary = (dir: -1 | 1): boolean => {
+    const r = view?.renderer as unknown as { atStart?: boolean; atEnd?: boolean } | undefined
+    return dir === 1
+      ? !canTurn('next', Boolean(r?.atStart), Boolean(r?.atEnd))
+      : !canTurn('prev', Boolean(r?.atStart), Boolean(r?.atEnd))
+  }
+  const guardedTurn = async (dir: -1 | 1, run: () => Promise<void> | undefined) => {
+    // Nothing moves at the first/last page; arming the watchdog there would
+    // remount the whole chapter five seconds later for no reason.
+    if (pageBoundary(dir)) return
+    armWatchdog()
+    try {
+      await run()
+    } catch {
+      remountNow()
     }
   }
 
@@ -118,13 +144,8 @@ export async function openBook(
         const target = ev.target as HTMLElement | null
         if (target?.closest?.('a')) return
         const ratio = ev.clientX / Math.max(1, doc.documentElement.clientWidth)
-        if (ratio < 1 / 3) {
-          armWatchdog()
-          void (currentPrefs.vertical ? view.next() : view.prev())
-        } else if (ratio > 2 / 3) {
-          armWatchdog()
-          void (currentPrefs.vertical ? view.prev() : view.next())
-        }
+        if (ratio < 1 / 3) void (currentPrefs.vertical ? handle.next() : handle.prev())
+        else if (ratio > 2 / 3) void (currentPrefs.vertical ? handle.prev() : handle.next())
         else opts?.onToggleToolbar?.()
       })
     })
@@ -162,12 +183,10 @@ export async function openBook(
 
   const handle: ReaderHandle = {
     async prev() {
-      armWatchdog()
-      await view?.prev()
+      await guardedTurn(-1, () => view?.prev())
     },
     async next() {
-      armWatchdog()
-      await view?.next()
+      await guardedTurn(1, () => view?.next())
     },
     async goTo(href: string) {
       armWatchdog()
@@ -192,13 +211,6 @@ export async function openBook(
     },
     currentChapterLabel() {
       return lastChapterLabel
-    },
-    async setVertical(on: boolean) {
-      if (currentPrefs.vertical === on || !view) return
-      const cfi = view.lastLocation?.cfi
-      currentPrefs = { ...currentPrefs, vertical: on }
-      view.close()
-      await mount(cfi)
     },
     async applyPrefs(p: ReaderPrefs) {
       const verticalChanged = p.vertical !== currentPrefs.vertical

@@ -5,8 +5,6 @@ pdfjs.GlobalWorkerOptions.workerSrc = workerUrl
 export interface PdfHandle {
   next(): Promise<void>
   prev(): Promise<void>
-  goToPage(page: number): Promise<void>
-  setZoom?(z: number): void
   destroy(): void
 }
 
@@ -19,14 +17,16 @@ export async function openPdf(
   const canvas = document.createElement('canvas')
   canvas.className = 'pdf-page'
   container.replaceChildren(canvas)
-  let page = Math.min(Math.max(1, opts.initialPage ?? 1), doc.numPages)
+  const total = doc.numPages
+  let page = Math.min(Math.max(1, opts.initialPage ?? 1), total)
   let destroyed = false
   let renderTask: { cancel(): void } | null = null
+  // Renders run one at a time: two quick taps may not draw on the same canvas together.
+  let queue: Promise<void> = Promise.resolve()
 
-  async function render() {
+  async function draw(target: number) {
     if (destroyed) return
-    renderTask?.cancel()
-    const p = await doc.getPage(page)
+    const p = await doc.getPage(target)
     const base = p.getViewport({ scale: 1 })
     const host = container.parentElement ?? container
     const width = Math.max(1, container.clientWidth || host.clientWidth)
@@ -37,7 +37,8 @@ export async function openPdf(
     canvas.height = Math.floor(viewport.height)
     canvas.style.width = `${Math.floor(base.width * scale)}px`
     canvas.style.height = `${Math.floor(base.height * scale)}px`
-    const ctx = canvas.getContext('2d')!
+    const ctx = canvas.getContext('2d')
+    if (!ctx) return
     const task = p.render({ canvasContext: ctx, viewport, canvas })
     renderTask = task as unknown as { cancel(): void }
     try {
@@ -45,29 +46,25 @@ export async function openPdf(
     } catch {
       return
     }
-    opts.onPage?.(page, doc.numPages)
+    // Only report the page the reader is still on (skip stale queued renders).
+    if (!destroyed && target === page) opts.onPage?.(target, total)
   }
 
-  container.onclick = (ev) => {
-    const ratio = ev.clientX / Math.max(1, container.clientWidth)
-    if (ratio < 1 / 3) void handle.prev()
-    else if (ratio > 2 / 3) void handle.next()
+  const show = (target: number) => {
+    queue = queue.then(() => draw(target)).catch(() => {})
+    return queue
   }
 
   const handle: PdfHandle = {
     async next() {
-      if (page >= doc.numPages) return
+      if (page >= total) return
       page++
-      await render()
+      await show(page)
     },
     async prev() {
       if (page <= 1) return
       page--
-      await render()
-    },
-    async goToPage(target: number) {
-      page = Math.min(Math.max(1, target), doc.numPages)
-      await render()
+      await show(page)
     },
     destroy() {
       destroyed = true
@@ -92,6 +89,13 @@ export async function openPdf(
       }
     },
   }
-  await render()
+
+  container.onclick = (ev) => {
+    const ratio = ev.clientX / Math.max(1, container.clientWidth)
+    if (ratio < 1 / 3) void handle.prev()
+    else if (ratio > 2 / 3) void handle.next()
+  }
+
+  await show(page)
   return handle
 }

@@ -17,6 +17,15 @@ describe('splitTxtChapters', () => {
     expect(chapters[2].paragraphs).toEqual(['結束。'])
   })
 
+  test('handles single-newline paragraphs and a heading followed directly by text', () => {
+    const chapters = splitTxtChapters(
+      '第一章 開始\n第一段。\n第二段。\n第二章 繼續\n內容一。\n\n第三章 結尾\n內容二。',
+    )
+    expect(chapters.map((c) => c.title)).toEqual(['第一章 開始', '第二章 繼續', '第三章 結尾'])
+    expect(chapters[0].paragraphs).toEqual(['第一段。', '第二段。'])
+    expect(chapters[1].paragraphs).toEqual(['內容一。'])
+  })
+
   test('chunks long heading-less text', () => {
     const paras = Array.from({ length: 200 }, (_, i) => `第${i}段內容。`)
     const chapters = splitTxtChapters(paras.join('\n\n'))
