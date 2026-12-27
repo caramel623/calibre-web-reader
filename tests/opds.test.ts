@@ -23,6 +23,12 @@ describe('normalizeOpdsUrl', () => {
 describe('fetchOpds', () => {
   beforeEach(() => httpGet.mockReset())
 
+  test('normalizes a root-only URL to /opds before requesting', async () => {
+    httpGet.mockResolvedValue({ status: 200, data: xml, headers: {}, url: 'https://book.example.uk/opds' })
+    await fetchOpds('https://book.example.uk', { username: 'u', password: 'p' })
+    expect(httpGet.mock.calls[0][0].url).toBe('https://book.example.uk/opds')
+  })
+
   test('explains when the server returns an HTML login page instead of a feed', async () => {
     httpGet.mockResolvedValue({
       status: 200,

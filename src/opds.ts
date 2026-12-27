@@ -98,7 +98,7 @@ export async function fetchOpds(url: string, creds: Credentials): Promise<OpdsFe
   // Native HTTP (CapacitorHttp) bypasses WebView CORS: Calibre-Web does not
   // answer CORS preflights, and every request carries an Authorization header.
   const res = await CapacitorHttp.get({
-    url,
+    url: normalizeOpdsUrl(url),
     headers: { Authorization: basicAuthHeader(creds) },
     responseType: 'text',
   })
