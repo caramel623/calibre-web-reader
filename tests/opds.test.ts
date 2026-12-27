@@ -1,6 +1,40 @@
 import { readFileSync } from 'node:fs'
-import { describe, expect, test } from 'vitest'
-import { basicAuthHeader, parseOpdsFeed } from '../src/opds'
+import { beforeEach, describe, expect, test, vi } from 'vitest'
+
+const httpGet = vi.hoisted(() => vi.fn())
+vi.mock('@capacitor/core', () => ({
+  CapacitorHttp: { get: httpGet },
+}))
+
+import { basicAuthHeader, fetchOpds, normalizeOpdsUrl, parseOpdsFeed } from '../src/opds'
+
+describe('normalizeOpdsUrl', () => {
+  test('appends /opds when only the host root is given', () => {
+    expect(normalizeOpdsUrl('https://book.example.uk')).toBe('https://book.example.uk/opds')
+    expect(normalizeOpdsUrl('https://book.example.uk/')).toBe('https://book.example.uk/opds')
+  })
+
+  test('keeps an explicit /opds path and strips trailing slashes', () => {
+    expect(normalizeOpdsUrl('https://book.example.uk/opds')).toBe('https://book.example.uk/opds')
+    expect(normalizeOpdsUrl('https://book.example.uk/opds/')).toBe('https://book.example.uk/opds')
+  })
+})
+
+describe('fetchOpds', () => {
+  beforeEach(() => httpGet.mockReset())
+
+  test('explains when the server returns an HTML login page instead of a feed', async () => {
+    httpGet.mockResolvedValue({
+      status: 200,
+      data: '<!DOCTYPE html><html><title>Calibre-Web | 登入</title></html>',
+      headers: {},
+      url: 'https://book.example.uk/login',
+    })
+    await expect(
+      fetchOpds('https://book.example.uk/opds', { username: 'u', password: 'p' }),
+    ).rejects.toThrow(/登入頁面/)
+  })
+})
 
 describe('basicAuthHeader', () => {
   test('encodes CJK credentials as UTF-8 instead of throwing', () => {

@@ -83,6 +83,17 @@ export function basicAuthHeader(creds: Credentials): string {
   return 'Basic ' + btoa(bin)
 }
 
+export function normalizeOpdsUrl(raw: string): string {
+  const trimmed = raw.trim().replace(/\/+$/, '')
+  try {
+    const u = new URL(trimmed)
+    if (u.pathname === '/' || u.pathname === '') u.pathname = '/opds'
+    return u.toString().replace(/\/+$/, '')
+  } catch {
+    return trimmed
+  }
+}
+
 export async function fetchOpds(url: string, creds: Credentials): Promise<OpdsFeed> {
   // Native HTTP (CapacitorHttp) bypasses WebView CORS: Calibre-Web does not
   // answer CORS preflights, and every request carries an Authorization header.
@@ -93,5 +104,10 @@ export async function fetchOpds(url: string, creds: Credentials): Promise<OpdsFe
   })
   if (res.status < 200 || res.status >= 300)
     throw new Error(`OPDS request failed: ${res.status}`)
-  return parseOpdsFeed(typeof res.data === 'string' ? res.data : String(res.data ?? ''))
+  const text = typeof res.data === 'string' ? res.data : String(res.data ?? '')
+  if (/^\s*<!doctype html|^\s*<html/i.test(text))
+    throw new Error(
+      '伺服器回應的是登入頁面而非 OPDS 目錄：請確認網址包含 /opds，且使用者名稱與密碼正確',
+    )
+  return parseOpdsFeed(text)
 }

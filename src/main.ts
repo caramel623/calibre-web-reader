@@ -1,7 +1,13 @@
 import './style.css'
 import './fonts.css'
 import { downloadBook, fetchBlobWithAuth, readBookBlob } from './download'
-import { fetchOpds, type Credentials, type OpdsEntry, type OpdsFeed } from './opds'
+import {
+  fetchOpds,
+  normalizeOpdsUrl,
+  type Credentials,
+  type OpdsEntry,
+  type OpdsFeed,
+} from './opds'
 import { openBook, type ReaderHandle, type ReaderPrefs } from './reader'
 import { bindVolumeKeys, setVolumeKeysEnabled } from './volume'
 import {
@@ -25,7 +31,7 @@ function esc(s: string): string {
 }
 
 function normalizeServerUrl(raw: string): string {
-  return raw.trim().replace(/\/+$/, '')
+  return normalizeOpdsUrl(raw)
 }
 
 let currentReader: ReaderHandle | null = null
