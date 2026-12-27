@@ -29,6 +29,39 @@ cd android
 
 APK 產出於 `android/app/build/outputs/apk/debug/app-debug.apk`，複製到裝置後點選安裝（需允許「安裝未知來源應用程式」）。
 
+### 正式版（release）
+
+1. 準備簽章金鑰（只放本機，**不要提交**；遺失後就無法覆蓋更新已安裝的 App）：
+
+   ```powershell
+   keytool -genkeypair -v -keystore android/keystore/calibre-reader-release.p12 -storetype PKCS12 `
+     -alias calibre-reader -keyalg RSA -keysize 2048 -validity 10000 `
+     -dname "CN=Calibre Reader, C=TW"
+   ```
+
+2. 建立 `android/keystore.properties`（已 gitignore）：
+
+   ```properties
+   storeFile=keystore/calibre-reader-release.p12
+   storePassword=<密碼>
+   keyAlias=calibre-reader
+   keyPassword=<密碼>
+   ```
+
+3. 建置：
+
+   ```powershell
+   npm run build
+   npx cap sync android
+   cd android
+   .\gradlew.bat assembleRelease
+   ```
+
+   產出 `android/app/build/outputs/apk/release/app-release.apk`（R8 縮減、正式簽章）。
+   版本號在 `android/app/build.gradle` 的 `versionName` / `versionCode`，兩者一起遞增；`package.json` 的 `version` 顯示在 App 設定頁。
+
+> debug 版與 release 版簽章不同，無法互相覆蓋安裝；從 debug 版換到正式版需先解除安裝（App 內的設定與進度會清空）。
+
 ## 使用
 
 1. 在「設定」填入 Calibre-Web 的 OPDS 網址（例如 `https://your-host.example/opds`）、使用者名稱與密碼，儲存後到書庫瀏覽下載。

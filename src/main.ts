@@ -797,6 +797,14 @@ async function showSettingsScreen() {
         <p class="hint">匯出成 JSON 檔，可在另一台裝置匯入還原進度與書籤。</p>
       </div>
       <div class="field">
+        <label>版本與更新</label>
+        <p class="hint">目前版本：v${esc(__APP_VERSION__)}</p>
+        <div class="actions">
+          <a class="link-btn primary" id="github-link" href="https://github.com/caramel623/calibre-web-reader/releases" target="_blank" rel="noopener">GitHub 專案／下載最新版</a>
+        </div>
+        <p class="hint">在 GitHub Releases 下載新版 APK；安裝新版前不必移除舊版（同一簽章可直接覆蓋）。</p>
+      </div>
+      <div class="field">
         <label for="local-epub">開啟本機 EPUB（測試用）</label>
         <input id="local-epub" type="file" accept=".epub,application/epub+zip" />
       </div>
