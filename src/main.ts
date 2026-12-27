@@ -208,7 +208,7 @@ async function showShelf() {
       <p class="status" id="shelf-status" role="status"></p>
       <div id="local-section"></div>
       <h2 class="section-title">線上書庫</h2>
-      <div class="book-list" id="online-list"></div>
+      <div class="book-grid" id="online-list"></div>
       <div class="actions"><button id="more-btn" hidden>載入更多</button></div>
     </main>
   `
@@ -240,12 +240,12 @@ async function showShelf() {
     }
     section.innerHTML = `
       <h2 class="section-title">本機已下載</h2>
-      <div class="book-list">
+      <div class="book-grid">
         ${local
           .map(
             (b) => `
           <button class="book-row" data-local-id="${esc(b.id)}">
-            ${b.coverUrl ? `<img class="cover" data-cover="${esc(resolveUrl(b.coverUrl, base))}" alt="" />` : '<span class="cover"></span>'}
+            ${b.coverUrl ? `<img class="cover" data-cover="${esc(resolveUrl(b.coverUrl, base))}" alt="" />` : '<span class="cover cover-empty"></span>'}
             <span class="meta">
               <span class="title">${esc(b.title ?? b.id)}</span>
               <span class="authors">${esc((b.authors ?? []).join('、'))}${b.fraction != null ? ` · ${Math.round(b.fraction * 100)}%` : ''}</span>
@@ -273,7 +273,7 @@ async function showShelf() {
       .map(
         (e, i) => `
       <button class="book-row" data-idx="${i}">
-        ${e.coverUrl ? `<img class="cover" data-cover="${esc(resolveUrl(e.coverUrl, base))}" alt="" />` : '<span class="cover"></span>'}
+        ${e.coverUrl ? `<img class="cover" data-cover="${esc(resolveUrl(e.coverUrl, base))}" alt="" />` : '<span class="cover cover-empty"></span>'}
         <span class="meta">
           <span class="title">${esc(e.title)}</span>
           <span class="authors">${esc(e.authors.join('、'))}</span>
