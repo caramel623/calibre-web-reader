@@ -38,7 +38,12 @@ const READER_PREFS_KEY = 'readerPrefs'
 
 export async function loadReaderPrefs(): Promise<ReaderPrefs> {
   const { value } = await Preferences.get({ key: READER_PREFS_KEY })
-  if (!value) return { ...DEFAULT_READER_PREFS }
+  if (!value) {
+    const systemDark =
+      typeof globalThis.matchMedia === 'function' &&
+      globalThis.matchMedia('(prefers-color-scheme: dark)').matches
+    return { ...DEFAULT_READER_PREFS, theme: systemDark ? 'night' : DEFAULT_READER_PREFS.theme }
+  }
   return { ...DEFAULT_READER_PREFS, ...(JSON.parse(value) as Partial<ReaderPrefs>) }
 }
 

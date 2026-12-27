@@ -16,6 +16,7 @@ const FONT_IMPORT =
 export function buildBookCss(prefs: ReaderPrefs): string {
   const t = THEMES[prefs.theme]
   return `${FONT_IMPORT}
+html { background: ${t.bg} !important; }
 body {
   writing-mode: ${prefs.vertical ? 'vertical-rl' : 'horizontal-tb'};
   text-orientation: mixed;
@@ -23,7 +24,9 @@ body {
   font-size: ${prefs.fontSize}px;
   line-height: 1.9;
   color: ${t.fg};
-  background: ${t.bg};
+  /* !important beats foliate's inline body.style.background='none',
+     which otherwise leaves the WebView canvas white (breaks night theme). */
+  background: ${t.bg} !important;
 }
 p { text-align: justify; }
 a { color: ${t.fg}; }
@@ -66,12 +69,37 @@ export async function openBook(
       return out
     })
 
+  // foliate-js can wedge its internal lock when a turn races a slow section
+  // load (observed on device: taps/volume keys stop turning pages). If a turn
+  // produces no relocation within 5s, remount at the last known CFI.
+  let turnTimer: ReturnType<typeof setTimeout> | undefined
+  let turnBaseCfi: string | undefined
+  const armWatchdog = () => {
+    if (turnTimer) clearTimeout(turnTimer)
+    turnBaseCfi = view?.lastLocation?.cfi
+    turnTimer = setTimeout(() => {
+      turnTimer = undefined
+      if (destroyed || !view) return
+      const cfi = view.lastLocation?.cfi
+      console.log('[reader] turn watchdog remount at', cfi)
+      view.close()
+      void mount(cfi)
+    }, 5000)
+  }
+  const disarmIfMoved = (cfi?: string) => {
+    if (turnTimer && cfi && cfi !== turnBaseCfi) {
+      clearTimeout(turnTimer)
+      turnTimer = undefined
+    }
+  }
+
   async function mount(initialCfi?: string) {
     const el = document.createElement('foliate-view') as unknown as View
     view = el
     container.replaceChildren(el)
     el.addEventListener('relocate', (e) => {
       const d = (e as CustomEvent<{ cfi?: string; fraction?: number }>).detail
+      disarmIfMoved(d?.cfi)
       if (d?.cfi) onProgress(d.cfi, typeof d.fraction === 'number' ? d.fraction : 0)
     })
     el.addEventListener('load', (e) => {
@@ -82,8 +110,13 @@ export async function openBook(
         const target = ev.target as HTMLElement | null
         if (target?.closest?.('a')) return
         const ratio = ev.clientX / Math.max(1, doc.documentElement.clientWidth)
-        if (ratio < 1 / 3) void (currentPrefs.vertical ? view.next() : view.prev())
-        else if (ratio > 2 / 3) void (currentPrefs.vertical ? view.prev() : view.next())
+        if (ratio < 1 / 3) {
+          armWatchdog()
+          void (currentPrefs.vertical ? view.next() : view.prev())
+        } else if (ratio > 2 / 3) {
+          armWatchdog()
+          void (currentPrefs.vertical ? view.prev() : view.next())
+        }
         else opts?.onToggleToolbar?.()
       })
     })
@@ -101,12 +134,15 @@ export async function openBook(
 
   const handle: ReaderHandle = {
     async prev() {
+      armWatchdog()
       await view?.prev()
     },
     async next() {
+      armWatchdog()
       await view?.next()
     },
     async goTo(href: string) {
+      armWatchdog()
       await view?.goTo(href)
     },
     async setVertical(on: boolean) {
@@ -132,6 +168,7 @@ export async function openBook(
     },
     destroy() {
       destroyed = true
+      if (turnTimer) clearTimeout(turnTimer)
       view?.close()
       view = null
       container.replaceChildren()

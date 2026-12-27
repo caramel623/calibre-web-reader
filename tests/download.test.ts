@@ -30,7 +30,7 @@ vi.mock('@capacitor/preferences', () => ({
 }))
 
 import { downloadBook } from '../src/download'
-import { flushProgressSave, upsertProgress } from '../src/store'
+import { flushProgressSave, loadReaderPrefs, upsertProgress } from '../src/store'
 
 const entry = {
   id: 'urn:uuid:aaa',
@@ -78,6 +78,28 @@ describe('downloadBook', () => {
     expect(rec.filePath).toBe('books/urn_uuid_aaa.epub')
     expect(fsWrites).toHaveLength(1)
     expect(atob(fsWrites[0].data)).toContain('PK')
+  })
+})
+
+describe('loadReaderPrefs defaults', () => {
+  test('defaults to night theme when the system is in dark mode', async () => {
+    vi.stubGlobal(
+      'matchMedia',
+      vi.fn(() => ({ matches: true, media: '(prefers-color-scheme: dark)' })),
+    )
+    const prefs = await loadReaderPrefs()
+    expect(prefs.theme).toBe('night')
+    vi.unstubAllGlobals()
+  })
+
+  test('defaults to paper theme in light mode', async () => {
+    vi.stubGlobal(
+      'matchMedia',
+      vi.fn(() => ({ matches: false, media: '(prefers-color-scheme: dark)' })),
+    )
+    const prefs = await loadReaderPrefs()
+    expect(prefs.theme).toBe('paper')
+    vi.unstubAllGlobals()
   })
 })
 

@@ -9,6 +9,7 @@
   --line: #5c5347;
   --danger: #b3261e;
   --radius: 10px;
+  color-scheme: light;
 }
 
 * { box-sizing: border-box; }
@@ -191,3 +192,21 @@ button:focus-visible, input:focus-visible, a:focus-visible {
 }
 .book-row .badge { align-self: flex-start; margin: 0 10px 10px; font-size: 13px; font-weight: 700; color: var(--accent); border: 1.5px solid var(--accent); border-radius: 999px; padding: 3px 9px; flex: none; }
 .book-row .badge.local { color: var(--ink-soft); border-color: var(--line); }
+
+/* Dark mode (system): true-black surfaces for OLED, inverted ink/borders. */
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+    --paper: #000000;
+    --card: #141210;
+    --ink: #f5f1e8;
+    --ink-soft: #c9c0ae;
+    --accent: #f5f1e8;
+    --accent-ink: #000000;
+    --line: #9a9184;
+    --danger: #ff8a80;
+  }
+  .book-row .cover-wrap { background: #1b1815; }
+  .book-row .cover-text::before { border-color: rgba(245, 241, 232, 0.6); }
+  .book-row .cover-title { color: var(--ink); }
+}
