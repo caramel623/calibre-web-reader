@@ -28,7 +28,7 @@ export interface ReaderPrefs {
 
 export const DEFAULT_READER_PREFS: ReaderPrefs = {
   vertical: true,
-  fontFamily: 'Noto Serif TC',
+  fontFamily: 'LXGW WenKai TC',
   fontSize: 26,
   theme: 'paper',
   invertVolumeKeys: false,
