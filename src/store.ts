@@ -29,7 +29,7 @@ export interface ReaderPrefs {
 export const DEFAULT_READER_PREFS: ReaderPrefs = {
   vertical: true,
   fontFamily: 'Noto Serif TC',
-  fontSize: 20,
+  fontSize: 26,
   theme: 'paper',
   invertVolumeKeys: false,
 }
