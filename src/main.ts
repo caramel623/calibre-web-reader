@@ -12,12 +12,22 @@ import {
   type OpdsFeed,
 } from './opds'
 import { openBook, type ReaderHandle, type ReaderPrefs } from './reader'
-import { pickDirectory } from './storageDir'
+import {
+  createExportFile,
+  pickDirectory,
+  pickImportFile,
+  readTextFile,
+  writeTextFile,
+} from './storageDir'
 import { bindVolumeKeys, setVolumeKeysEnabled } from './volume'
 import {
+  addBookmark,
+  exportRecords,
   flushProgressSave,
   getBook,
   getBooks,
+  importRecords,
+  removeBookmark,
   loadReaderPrefs,
   loadSettings,
   saveReaderPrefs,
@@ -82,6 +92,10 @@ async function showReader(blob: Blob, bookId: string) {
       <div class="reader-bar" id="reader-bar">
         <button id="btn-back" class="primary">返回</button>
         <button id="btn-toc">目錄</button>
+        <button id="btn-prev-chapter">上一章</button>
+        <button id="btn-next-chapter">下一章</button>
+        <button id="btn-add-bookmark">＋書籤</button>
+        <button id="btn-bookmarks">書籤</button>
         <button id="btn-direction"></button>
         <button id="btn-font"></button>
         <button id="btn-font-minus" aria-label="減小字體">A−</button>
@@ -136,6 +150,49 @@ async function showReader(blob: Blob, bookId: string) {
     tocEl.onclick = (e) => {
       if (e.target === tocEl) tocEl.hidden = true
     }
+  })
+  on('#btn-prev-chapter', () => currentReader?.prevChapter())
+  on('#btn-next-chapter', () => currentReader?.nextChapter())
+  on('#btn-add-bookmark', async () => {
+    const cfi = currentReader?.currentCfi()
+    if (!cfi) return
+    await addBookmark(bookId, {
+      cfi,
+      label: currentReader?.currentChapterLabel() || '書籤',
+      createdAt: Date.now(),
+    })
+    const btn = app.querySelector<HTMLElement>('#btn-add-bookmark')!
+    const old = btn.textContent
+    btn.textContent = '已存'
+    setTimeout(() => (btn.textContent = old), 1200)
+  })
+  on('#btn-bookmarks', async () => {
+    const items = (await getBook(bookId))?.bookmarks ?? []
+    tocEl.innerHTML = items.length
+      ? items
+          .map(
+            (b, i) =>
+              `<div class="bm-row"><button data-bm="${i}">${esc(b.label)} · ${new Date(b.createdAt).toLocaleDateString()}</button><button class="bm-del" data-del="${i}" aria-label="刪除書籤">×</button></div>`,
+          )
+          .join('')
+      : '<p class="hint">尚無書籤，按「＋書籤」加入目前頁面。</p>'
+    tocEl.hidden = false
+    tocEl.querySelectorAll('button[data-bm]').forEach((btn) =>
+      btn.addEventListener('click', async () => {
+        tocEl.hidden = true
+        const b = items[Number((btn as HTMLElement).dataset.bm)]
+        if (b) await currentReader?.goTo(b.cfi)
+      }),
+    )
+    tocEl.querySelectorAll('button[data-del]').forEach((btn) =>
+      btn.addEventListener('click', async () => {
+        const b = items[Number((btn as HTMLElement).dataset.del)]
+        if (b) {
+          await removeBookmark(bookId, b.cfi)
+          app.querySelector<HTMLElement>('#btn-bookmarks')?.click()
+        }
+      }),
+    )
   })
   on('#btn-direction', async () => {
     if (currentPrefs) await applyPrefs({ ...currentPrefs, vertical: !currentPrefs.vertical })
@@ -234,14 +291,46 @@ async function showShelf() {
     (coverUrl ? `<img class="cover-img" data-cover="${esc(resolveUrl(coverUrl, base))}" alt="" />` : '') +
     `</span>`
 
-  const openRecord = async (id: string, filePath: string) => {
+  const openRecord = async (id: string, filePath: string, entry?: OpdsEntry) => {
     setStatus('開啟中…')
-    const blob = await readBookBlob(filePath)
-    await showReader(blob, id)
+    try {
+      const blob = await readBookBlob(filePath)
+      await showReader(blob, id)
+      return
+    } catch {
+      const rec = await getBook(id)
+      const url = entry?.downloadUrl ?? rec?.downloadUrl
+      if (!url) {
+        setStatus('讀不到這本書的本機檔案，請到線上書庫重新下載。', 'error')
+        return
+      }
+      setStatus('本機檔案讀不到，重新下載中…')
+      try {
+        const fresh = await downloadBook(
+          {
+            id,
+            title: entry?.title ?? rec?.title ?? id,
+            authors: entry?.authors ?? rec?.authors ?? [],
+            downloadUrl: url,
+            coverUrl: entry?.coverUrl ?? rec?.coverUrl,
+          },
+          creds,
+        )
+        await renderLocal()
+        if (!fresh.filePath) throw new Error('重新下載後找不到檔案')
+        const blob = await readBookBlob(fresh.filePath)
+        setStatus('')
+        await showReader(blob, id)
+      } catch (err) {
+        setStatus(`重新下載失敗：${err instanceof Error ? err.message : String(err)}`, 'error')
+      }
+    }
   }
 
   const renderLocal = async () => {
-    const local = (await getBooks()).filter((b) => b.filePath)
+    const local = (await getBooks())
+      .filter((b) => b.filePath)
+      .sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0))
     const section = app.querySelector<HTMLElement>('#local-section')!
     if (!local.length) {
       section.innerHTML = ''
@@ -307,7 +396,7 @@ async function showShelf() {
         }
         const existing = await getBook(entry.id)
         if (existing?.filePath) {
-          await openRecord(entry.id, existing.filePath)
+          await openRecord(entry.id, existing.filePath, entry)
           return
         }
         if (!entry.downloadUrl) {
@@ -429,6 +518,14 @@ async function showSettingsScreen() {
         <label for="local-epub">開啟本機 EPUB（測試用）</label>
         <input id="local-epub" type="file" accept=".epub,application/epub+zip" />
       </div>
+      <div class="field">
+        <label>閱讀紀錄（進度與書籤）</label>
+        <div class="actions">
+          <button type="button" id="export-btn">匯出紀錄</button>
+          <button type="button" id="import-btn">匯入紀錄</button>
+        </div>
+        <p class="hint">匯出成 JSON 檔，可在另一台裝置匯入還原進度與書籤。</p>
+      </div>
     </main>
   `
 
@@ -493,6 +590,40 @@ async function showSettingsScreen() {
   app.querySelector('#shelf-btn')?.addEventListener('click', async () => {
     await saveSettings(readForm())
     void showShelf()
+  })
+
+  app.querySelector('#export-btn')?.addEventListener('click', async () => {
+    const created = await createExportFile('calibre-reader-records.json')
+    if (!created) {
+      status.className = 'status'
+      status.textContent = '已取消匯出。'
+      return
+    }
+    try {
+      await writeTextFile(created.uri, await exportRecords())
+      status.className = 'status ok'
+      status.textContent = `已匯出到 ${created.path}`
+    } catch (err) {
+      status.className = 'status error'
+      status.textContent = `匯出失敗：${err instanceof Error ? err.message : String(err)}`
+    }
+  })
+
+  app.querySelector('#import-btn')?.addEventListener('click', async () => {
+    const picked = await pickImportFile()
+    if (!picked) {
+      status.className = 'status'
+      status.textContent = '已取消匯入。'
+      return
+    }
+    try {
+      const count = await importRecords(await readTextFile(picked.uri))
+      status.className = 'status ok'
+      status.textContent = `已匯入 ${count} 本書的紀錄。`
+    } catch (err) {
+      status.className = 'status error'
+      status.textContent = `匯入失敗：${err instanceof Error ? err.message : String(err)}`
+    }
   })
 
   app.querySelector<HTMLInputElement>('#local-epub')!.addEventListener('change', async (e) => {

@@ -10,6 +10,10 @@ interface StorageDirPlugin {
   pickDirectory(): Promise<PickedDirectory>
   writeFile(options: { treeUri: string; name: string; data: string }): Promise<{ uri: string }>
   readFile(options: { uri: string }): Promise<{ data: string }>
+  createFile(options: { name: string }): Promise<PickedDirectory>
+  pickFile(): Promise<{ uri: string }>
+  writeText(options: { uri: string; text: string }): Promise<void>
+  readText(options: { uri: string }): Promise<{ data: string }>
 }
 
 let plugin: StorageDirPlugin | null = null
@@ -39,4 +43,31 @@ export async function writeToCustomDir(
 export async function readCustomFile(uri: string): Promise<Blob> {
   const { data } = await getPlugin().readFile({ uri })
   return new Blob([base64ToBytes(data)], { type: 'application/epub+zip' })
+}
+
+export async function createExportFile(name: string): Promise<PickedDirectory | null> {
+  if (!Capacitor.isNativePlatform()) return null
+  try {
+    return await getPlugin().createFile({ name })
+  } catch {
+    return null
+  }
+}
+
+export async function pickImportFile(): Promise<{ uri: string } | null> {
+  if (!Capacitor.isNativePlatform()) return null
+  try {
+    return await getPlugin().pickFile()
+  } catch {
+    return null
+  }
+}
+
+export async function writeTextFile(uri: string, text: string): Promise<void> {
+  await getPlugin().writeText({ uri, text })
+}
+
+export async function readTextFile(uri: string): Promise<string> {
+  const { data } = await getPlugin().readText({ uri })
+  return data
 }

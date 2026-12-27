@@ -38,6 +38,10 @@ export interface ReaderHandle {
   prev(): Promise<void>
   next(): Promise<void>
   goTo(href: string): Promise<void>
+  prevChapter(): Promise<void>
+  nextChapter(): Promise<void>
+  currentCfi(): string | undefined
+  currentChapterLabel(): string
   setVertical(on: boolean): Promise<void>
   applyPrefs(p: ReaderPrefs): Promise<void>
   toc(): { label: string; href: string }[]
@@ -60,6 +64,8 @@ export async function openBook(
   let currentPrefs = { ...prefs }
   let view: View | null = null
   let destroyed = false
+  let lastIndex = 0
+  let lastChapterLabel = ''
 
   const flattenToc = (items: { label?: string; href?: string; subitems?: unknown[] }[] = []): { label: string; href: string }[] =>
     items.flatMap((item) => {
@@ -98,8 +104,10 @@ export async function openBook(
     view = el
     container.replaceChildren(el)
     el.addEventListener('relocate', (e) => {
-      const d = (e as CustomEvent<{ cfi?: string; fraction?: number }>).detail
+      const d = (e as CustomEvent<{ cfi?: string; fraction?: number; index?: number; tocItem?: { label?: string } }>).detail
       disarmIfMoved(d?.cfi)
+      if (typeof d?.index === 'number') lastIndex = d.index
+      if (d?.tocItem?.label) lastChapterLabel = d.tocItem.label
       if (d?.cfi) onProgress(d.cfi, typeof d.fraction === 'number' ? d.fraction : 0)
     })
     el.addEventListener('load', (e) => {
@@ -132,6 +140,26 @@ export async function openBook(
 
   await mount(book.initialCfi)
 
+  const chapterTargets = (): { label: string; href: string; index: number }[] => {
+    if (!view) return []
+    const seen = new Set<number>()
+    const out: { label: string; href: string; index: number }[] = []
+    for (const t of flattenToc(
+      (view.book.toc ?? []) as { label?: string; href?: string; subitems?: unknown[] }[],
+    )) {
+      try {
+        const r = view.resolveNavigation(t.href)
+        if (r && !seen.has(r.index)) {
+          seen.add(r.index)
+          out.push({ label: t.label, href: t.href, index: r.index })
+        }
+      } catch {
+        // skip unresolvable toc entries
+      }
+    }
+    return out.sort((a, b) => a.index - b.index)
+  }
+
   const handle: ReaderHandle = {
     async prev() {
       armWatchdog()
@@ -144,6 +172,26 @@ export async function openBook(
     async goTo(href: string) {
       armWatchdog()
       await view?.goTo(href)
+    },
+    async prevChapter() {
+      const target = chapterTargets().filter((c) => c.index < lastIndex).pop()
+      if (target) {
+        armWatchdog()
+        await view?.goTo(target.href)
+      }
+    },
+    async nextChapter() {
+      const target = chapterTargets().find((c) => c.index > lastIndex)
+      if (target) {
+        armWatchdog()
+        await view?.goTo(target.href)
+      }
+    },
+    currentCfi() {
+      return view?.lastLocation?.cfi
+    },
+    currentChapterLabel() {
+      return lastChapterLabel
     },
     async setVertical(on: boolean) {
       if (currentPrefs.vertical === on || !view) return

@@ -37,25 +37,33 @@ export async function downloadBook(entry: OpdsEntry, creds: Credentials): Promis
   const isZip = bytes[0] === 0x50 && bytes[1] === 0x4b && bytes[2] === 0x03 && bytes[3] === 0x04
   if (!isZip) throw new Error('Downloaded data is not an EPUB (bad signature)')
   const internalPath = bookFilePath(entry.id)
-  const settings = await loadSettings()
-  let filePath: string
-  if (settings.downloadDirUri) {
-    const name = internalPath.split('/').pop()!
-    filePath = await writeToCustomDir(settings.downloadDirUri, name, bytes)
-  } else {
-    filePath = internalPath
+  const writeInternal = async (): Promise<string> => {
     await Filesystem.mkdir({ path: 'books', directory: Directory.Data, recursive: true })
     await Filesystem.writeFile({
-      path: filePath,
+      path: internalPath,
       directory: Directory.Data,
       data: bytesToBase64(bytes),
     })
+    return internalPath
+  }
+  const settings = await loadSettings()
+  let filePath: string
+  if (settings.downloadDirUri) {
+    try {
+      const name = internalPath.split('/').pop()!
+      filePath = await writeToCustomDir(settings.downloadDirUri, name, bytes)
+    } catch {
+      filePath = await writeInternal()
+    }
+  } else {
+    filePath = await writeInternal()
   }
   const record: BookRecord = {
     id: entry.id,
     title: entry.title,
     authors: entry.authors,
     filePath,
+    downloadUrl: entry.downloadUrl,
     coverUrl: entry.coverUrl,
   }
   await upsertBook(record)

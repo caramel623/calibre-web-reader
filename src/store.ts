@@ -8,14 +8,23 @@ export interface Settings {
   downloadDirPath?: string
 }
 
+export interface Bookmark {
+  cfi: string
+  label: string
+  createdAt: number
+}
+
 export interface BookRecord {
   id: string
   title?: string
   authors?: string[]
   filePath?: string
+  downloadUrl?: string
   coverUrl?: string
   cfi?: string
   fraction?: number
+  updatedAt?: number
+  bookmarks?: Bookmark[]
 }
 
 export type ReaderTheme = 'paper' | 'sepia' | 'night'
@@ -103,7 +112,72 @@ export async function flushProgressSave(): Promise<void> {
   if (!pending) return
   const record = pending
   pending = null
-  await upsertBook(record)
+  await upsertBook({ ...record, updatedAt: Date.now() })
+}
+
+export async function addBookmark(bookId: string, bookmark: Bookmark): Promise<void> {
+  const rec = await getBook(bookId)
+  const bookmarks = [...(rec?.bookmarks ?? [])]
+  if (!bookmarks.some((b) => b.cfi === bookmark.cfi)) bookmarks.push(bookmark)
+  await upsertBook({ id: bookId, bookmarks })
+}
+
+export async function removeBookmark(bookId: string, cfi: string): Promise<void> {
+  const rec = await getBook(bookId)
+  const bookmarks = (rec?.bookmarks ?? []).filter((b) => b.cfi !== cfi)
+  await upsertBook({ id: bookId, bookmarks })
+}
+
+export interface ExportedRecords {
+  version: 1
+  exportedAt: string
+  books: BookRecord[]
+  readerPrefs?: ReaderPrefs
+}
+
+export async function exportRecords(): Promise<string> {
+  const data: ExportedRecords = {
+    version: 1,
+    exportedAt: new Date().toISOString(),
+    books: await loadBooks(),
+    readerPrefs: await loadReaderPrefs(),
+  }
+  return JSON.stringify(data, null, 2)
+}
+
+export function mergeImportedBooks(
+  local: BookRecord[],
+  imported: BookRecord[],
+): BookRecord[] {
+  const byId = new Map(local.map((b) => [b.id, b]))
+  for (const inc of imported) {
+    const cur = byId.get(inc.id)
+    if (!cur) {
+      byId.set(inc.id, inc)
+      continue
+    }
+    byId.set(inc.id, {
+      ...inc,
+      ...cur,
+      // Local file location always wins; progress/bookmarks come from import.
+      filePath: cur.filePath ?? inc.filePath,
+      downloadUrl: cur.downloadUrl ?? inc.downloadUrl,
+      cfi: inc.cfi ?? cur.cfi,
+      fraction: inc.fraction ?? cur.fraction,
+      bookmarks: inc.bookmarks ?? cur.bookmarks,
+      updatedAt: Math.max(cur.updatedAt ?? 0, inc.updatedAt ?? 0) || undefined,
+    })
+  }
+  return [...byId.values()]
+}
+
+export async function importRecords(json: string): Promise<number> {
+  const data = JSON.parse(json) as ExportedRecords
+  if (!Array.isArray(data.books)) throw new Error('記錄檔格式錯誤')
+  const merged = mergeImportedBooks(await loadBooks(), data.books)
+  await saveBooks(merged)
+  if (data.readerPrefs) await saveReaderPrefs(data.readerPrefs)
+  return data.books.length
 }
 
 export function upsertProgress(id: string, cfi: string, fraction: number): Promise<void> {

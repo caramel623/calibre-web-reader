@@ -34,6 +34,9 @@
 .reader-root[data-theme='paper'] .reader-toc { background: #fbfaf7; color: #16130f; }
 .reader-root[data-theme='sepia'] .reader-toc { background: #f0e3c8; color: #43302b; }
 .reader-root[data-theme='night'] .reader-toc { background: #1c1a17; color: #ddd6c9; }
+.reader-toc .bm-row { display: flex; gap: 8px; align-items: stretch; }
+.reader-toc .bm-row button { flex: 1; }
+.reader-toc .bm-row .bm-del { flex: none; width: 52px; font-size: 20px; }
 .reader-toc button {
   display: block;
   width: 100%;

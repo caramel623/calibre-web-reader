@@ -43,7 +43,18 @@ vi.mock('@capacitor/preferences', () => ({
 }))
 
 import { downloadBook } from '../src/download'
-import { flushProgressSave, loadReaderPrefs, upsertProgress } from '../src/store'
+import {
+  addBookmark,
+  exportRecords,
+  flushProgressSave,
+  getBook,
+  importRecords,
+  loadReaderPrefs,
+  mergeImportedBooks,
+  removeBookmark,
+  upsertBook,
+  upsertProgress,
+} from '../src/store'
 
 const entry = {
   id: 'urn:uuid:aaa',
@@ -111,10 +122,28 @@ describe('downloadBook', () => {
     expect(fsMkdirs).toHaveLength(0)
   })
 
+  test('falls back to internal storage when the custom directory write fails', async () => {
+    prefStore.set(
+      'settings',
+      JSON.stringify({
+        serverUrl: '',
+        username: '',
+        password: '',
+        downloadDirUri: 'content://tree/root',
+      }),
+    )
+    customWrite.mockRejectedValueOnce(new Error('permission revoked'))
+    stubFetch(new Uint8Array([0x50, 0x4b, 3, 4, 7, 7]))
+    const rec = await downloadBook(entry, creds)
+    expect(rec.filePath).toBe('books/urn_uuid_aaa.epub')
+    expect(fsWrites).toHaveLength(1)
+  })
+
   test('saves a ZIP-magic payload and returns a book record', async () => {
     stubFetch(new Uint8Array([0x50, 0x4b, 3, 4, 1, 2, 3]))
     const rec = await downloadBook(entry, creds)
     expect(rec.id).toBe('urn:uuid:aaa')
+    expect(rec.downloadUrl).toBe(entry.downloadUrl)
     expect(rec.title).toBe('測試小說')
     expect(rec.filePath).toBe('books/urn_uuid_aaa.epub')
     expect(fsWrites).toHaveLength(1)
@@ -144,6 +173,61 @@ describe('loadReaderPrefs defaults', () => {
   })
 })
 
+describe('bookmarks and import/export', () => {
+  test('adds and removes a bookmark without clobbering progress', async () => {
+    await upsertBook({ id: 'b1', title: '書', filePath: 'books/b1.epub', cfi: 'epubcfi(/6/2)', fraction: 0.3 })
+    await addBookmark('b1', { cfi: 'epubcfi(/6/4)', label: '第二章', createdAt: 100 })
+    await addBookmark('b1', { cfi: 'epubcfi(/6/4)', label: '重複', createdAt: 200 })
+    let rec = await getBook('b1')
+    expect(rec?.bookmarks).toEqual([{ cfi: 'epubcfi(/6/4)', label: '第二章', createdAt: 100 }])
+    expect(rec?.fraction).toBe(0.3)
+    await removeBookmark('b1', 'epubcfi(/6/4)')
+    rec = await getBook('b1')
+    expect(rec?.bookmarks).toEqual([])
+  })
+
+  test('mergeImportedBooks keeps local file location, takes imported progress', () => {
+    const local = [
+      { id: 'b1', title: '書', filePath: 'books/b1.epub', downloadUrl: 'https://x/1', cfi: 'epubcfi(/6/2)', fraction: 0.1 },
+    ]
+    const imported = [
+      {
+        id: 'b1',
+        filePath: 'content://old/b1.epub',
+        cfi: 'epubcfi(/6/9)',
+        fraction: 0.8,
+        bookmarks: [{ cfi: 'epubcfi(/6/9)', label: 'L', createdAt: 1 }],
+      },
+      { id: 'b2', title: '新書', fraction: 0.5 },
+    ]
+    const merged = mergeImportedBooks(local, imported)
+    const b1 = merged.find((b) => b.id === 'b1')!
+    expect(b1.filePath).toBe('books/b1.epub')
+    expect(b1.downloadUrl).toBe('https://x/1')
+    expect(b1.fraction).toBe(0.8)
+    expect(b1.bookmarks).toHaveLength(1)
+    expect(merged.find((b) => b.id === 'b2')?.title).toBe('新書')
+  })
+
+  test('export then import round-trips progress and bookmarks', async () => {
+    await upsertBook({
+      id: 'b9',
+      title: '匯出書',
+      filePath: 'books/b9.epub',
+      cfi: 'epubcfi(/6/3)',
+      fraction: 0.42,
+      bookmarks: [{ cfi: 'epubcfi(/6/3)', label: 'X', createdAt: 5 }],
+    })
+    const json = await exportRecords()
+    prefStore.delete('books')
+    const count = await importRecords(json)
+    expect(count).toBe(1)
+    const rec = await getBook('b9')
+    expect(rec?.fraction).toBe(0.42)
+    expect(rec?.bookmarks).toHaveLength(1)
+  })
+})
+
 describe('upsertProgress', () => {
   test('debounces rapid saves into one write with the latest CFI', async () => {
     vi.useFakeTimers()
@@ -152,7 +236,9 @@ describe('upsertProgress', () => {
     await vi.advanceTimersByTimeAsync(600)
     expect(prefSetCount).toBe(1)
     const books = JSON.parse(prefStore.get('books') ?? '[]')
-    expect(books).toEqual([{ id: 'b1', cfi: 'epubcfi(/6/4)', fraction: 0.2 }])
+    expect(books).toEqual([
+      { id: 'b1', cfi: 'epubcfi(/6/4)', fraction: 0.2, updatedAt: expect.any(Number) },
+    ])
   })
 
   test('flushProgressSave writes immediately', async () => {

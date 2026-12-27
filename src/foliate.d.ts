@@ -8,6 +8,7 @@ declare module 'foliate-js/view.js' {
     cfi?: string
     fraction?: number
     index?: number
+    tocItem?: { label?: string }
   }
   export class View extends HTMLElement {
     renderer: HTMLElement & {
@@ -26,6 +27,7 @@ declare module 'foliate-js/view.js' {
     prev(distance?: number): Promise<void>
     next(distance?: number): Promise<void>
     goTo(target: string): Promise<unknown>
+    resolveNavigation(target: string): { index: number } | undefined
     close(): void
   }
 }

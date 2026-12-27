@@ -127,6 +127,104 @@ public class StorageDirPlugin extends Plugin {
     }
 
     @PluginMethod
+    public void createFile(PluginCall call) {
+        String name = call.getString("name");
+        if (name == null || name.isEmpty()) name = "export.json";
+        Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("application/json");
+        intent.putExtra(Intent.EXTRA_TITLE, name);
+        startActivityForResult(call, intent, "onFileCreated");
+    }
+
+    @ActivityCallback
+    public void onFileCreated(PluginCall call, ActivityResult result) {
+        if (result.getResultCode() != Activity.RESULT_OK
+            || result.getData() == null
+            || result.getData().getData() == null) {
+            call.reject("cancelled");
+            return;
+        }
+        Uri uri = result.getData().getData();
+        JSObject ret = new JSObject();
+        ret.put("uri", uri.toString());
+        ret.put("path", documentUriToPath(uri));
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void pickFile(PluginCall call) {
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("application/json");
+        startActivityForResult(call, intent, "onFilePicked");
+    }
+
+    @ActivityCallback
+    public void onFilePicked(PluginCall call, ActivityResult result) {
+        if (result.getResultCode() != Activity.RESULT_OK
+            || result.getData() == null
+            || result.getData().getData() == null) {
+            call.reject("cancelled");
+            return;
+        }
+        JSObject ret = new JSObject();
+        ret.put("uri", result.getData().getData().toString());
+        call.resolve(ret);
+    }
+
+    static String documentUriToPath(Uri uri) {
+        String docId = DocumentsContract.getDocumentId(uri);
+        int colon = docId.indexOf(':');
+        if (colon < 0) return docId;
+        String volume = docId.substring(0, colon);
+        String rest = docId.substring(colon + 1);
+        String suffix = rest.isEmpty() ? "" : "/" + rest;
+        if ("primary".equals(volume) || "home".equals(volume)) {
+            return "/storage/emulated/0" + suffix;
+        }
+        return "/storage/" + volume + suffix;
+    }
+
+    @PluginMethod
+    public void writeText(PluginCall call) {
+        String uriStr = call.getString("uri");
+        String text = call.getString("text");
+        if (uriStr == null || text == null) {
+            call.reject("missing arguments");
+            return;
+        }
+        try (OutputStream os = getContext().getContentResolver().openOutputStream(Uri.parse(uriStr), "wt")) {
+            os.write(text.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            call.resolve();
+        } catch (Exception e) {
+            call.reject(e.getMessage());
+        }
+    }
+
+    @PluginMethod
+    public void readText(PluginCall call) {
+        String uriStr = call.getString("uri");
+        if (uriStr == null) {
+            call.reject("missing uri");
+            return;
+        }
+        try (
+            InputStream is = getContext().getContentResolver().openInputStream(Uri.parse(uriStr));
+            ByteArrayOutputStream bos = new ByteArrayOutputStream()
+        ) {
+            byte[] buf = new byte[8192];
+            int n;
+            while ((n = is.read(buf)) > 0) bos.write(buf, 0, n);
+            JSObject ret = new JSObject();
+            ret.put("data", new String(bos.toByteArray(), java.nio.charset.StandardCharsets.UTF_8));
+            call.resolve(ret);
+        } catch (Exception e) {
+            call.reject(e.getMessage());
+        }
+    }
+
+    @PluginMethod
     public void readFile(PluginCall call) {
         String uriStr = call.getString("uri");
         if (uriStr == null) {
