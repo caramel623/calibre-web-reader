@@ -5,7 +5,7 @@ import type { ReaderPrefs, ReaderTheme } from './store'
 export type { ReaderPrefs, ReaderTheme }
 
 const THEMES: Record<ReaderTheme, { bg: string; fg: string }> = {
-  paper: { bg: '#f6f1e7', fg: '#2d2620' },
+  paper: { bg: '#fbfaf7', fg: '#16130f' },
   sepia: { bg: '#f0e3c8', fg: '#43302b' },
   night: { bg: '#1c1a17', fg: '#ddd6c9' },
 }
