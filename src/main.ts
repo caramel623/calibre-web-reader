@@ -177,7 +177,7 @@ async function loadCovers(creds: Credentials, base: string) {
       const blob = await fetchBlobWithAuth(resolveUrl(img.dataset.cover!, base), creds)
       img.src = URL.createObjectURL(blob)
     } catch {
-      img.removeAttribute('data-cover')
+      img.remove()
     }
   }
 }
@@ -225,6 +225,14 @@ async function showShelf() {
     shelfFeedDepth = feedStack.length
   }
 
+  const coverCell = (title: string, authorText: string, coverUrl?: string, short = false) =>
+    `<span class="cover-wrap${short ? ' cover-short' : ''}">` +
+    `<span class="cover-text"><span class="cover-title">${esc(title)}</span>` +
+    (authorText ? `<span class="cover-author">${esc(authorText)}</span>` : '') +
+    `</span>` +
+    (coverUrl ? `<img class="cover-img" data-cover="${esc(resolveUrl(coverUrl, base))}" alt="" />` : '') +
+    `</span>`
+
   const openRecord = async (id: string, filePath: string) => {
     setStatus('開啟中…')
     const blob = await readBookBlob(filePath)
@@ -245,7 +253,7 @@ async function showShelf() {
           .map(
             (b) => `
           <button class="book-row" data-local-id="${esc(b.id)}">
-            ${b.coverUrl ? `<img class="cover" data-cover="${esc(resolveUrl(b.coverUrl, base))}" alt="" />` : '<span class="cover cover-empty"></span>'}
+            ${coverCell(b.title ?? b.id, (b.authors ?? []).join('、'), b.coverUrl, false)}
             <span class="meta">
               <span class="title">${esc(b.title ?? b.id)}</span>
               <span class="authors">${esc((b.authors ?? []).join('、'))}${b.fraction != null ? ` · ${Math.round(b.fraction * 100)}%` : ''}</span>
@@ -273,7 +281,7 @@ async function showShelf() {
       .map(
         (e, i) => `
       <button class="book-row" data-idx="${i}">
-        ${e.coverUrl ? `<img class="cover" data-cover="${esc(resolveUrl(e.coverUrl, base))}" alt="" />` : '<span class="cover cover-empty"></span>'}
+        ${coverCell(e.title, e.authors.join('、'), e.coverUrl, Boolean(e.navUrl && !e.downloadUrl))}
         <span class="meta">
           <span class="title">${esc(e.title)}</span>
           <span class="authors">${esc(e.authors.join('、'))}</span>
