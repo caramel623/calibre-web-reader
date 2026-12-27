@@ -1,5 +1,8 @@
 import './style.css'
 import './fonts.css'
+import { App } from '@capacitor/app'
+import { Capacitor } from '@capacitor/core'
+import { resolveBack, type NavScreen } from './back'
 import { downloadBook, fetchBlobWithAuth, readBookBlob } from './download'
 import {
   fetchOpds,
@@ -36,6 +39,16 @@ function normalizeServerUrl(raw: string): string {
 
 let currentReader: ReaderHandle | null = null
 let currentPrefs: ReaderPrefs | null = null
+let navScreen: NavScreen = 'settings'
+let shelfFeedDepth = 0
+
+async function closeReader() {
+  await setVolumeKeysEnabled(false)
+  await flushProgressSave()
+  currentReader?.destroy()
+  currentReader = null
+  await showShelfOrSettings()
+}
 
 async function applyPrefs(p: ReaderPrefs) {
   currentPrefs = p
@@ -59,6 +72,7 @@ function updateReaderBar() {
 }
 
 async function showReader(blob: Blob, bookId: string) {
+  navScreen = 'reader'
   const prefs = await loadReaderPrefs()
   currentPrefs = prefs
   const record = await getBook(bookId)
@@ -104,13 +118,7 @@ async function showReader(blob: Blob, bookId: string) {
   const on = (id: string, fn: () => void | Promise<void>) =>
     app.querySelector(id)?.addEventListener('click', () => void fn())
 
-  on('#btn-back', async () => {
-    await setVolumeKeysEnabled(false)
-    await flushProgressSave()
-    currentReader?.destroy()
-    currentReader = null
-    void showShelfOrSettings()
-  })
+  on('#btn-back', () => closeReader())
   on('#btn-toc', () => {
     const items = currentReader?.toc() ?? []
     tocEl.innerHTML = items
@@ -181,6 +189,7 @@ async function showShelfOrSettings() {
 }
 
 async function showShelf() {
+  navScreen = 'shelf'
   const settings = await loadSettings()
   const creds: Credentials = { username: settings.username, password: settings.password }
   const base = settings.serverUrl
@@ -213,6 +222,7 @@ async function showShelf() {
   const feedStack: string[] = []
   const updateBackButton = () => {
     app.querySelector<HTMLButtonElement>('#feed-back')!.hidden = feedStack.length === 0
+    shelfFeedDepth = feedStack.length
   }
 
   const openRecord = async (id: string, filePath: string) => {
@@ -372,6 +382,7 @@ async function showShelf() {
 }
 
 async function showSettingsScreen() {
+  navScreen = 'settings'
   const s = await loadSettings()
   app.innerHTML = `
     <main class="screen">
@@ -448,5 +459,27 @@ async function showSettingsScreen() {
     if (file) await showReader(file, 'local:' + file.name + ':' + file.size)
   })
 }
+
+void App.addListener('backButton', async () => {
+  const settings = await loadSettings()
+  const action = resolveBack(navScreen, {
+    hasServer: Boolean(settings.serverUrl),
+    feedDepth: shelfFeedDepth,
+  })
+  switch (action) {
+    case 'close-reader':
+      await closeReader()
+      break
+    case 'pop-feed':
+      app.querySelector<HTMLButtonElement>('#feed-back')?.click()
+      break
+    case 'to-shelf':
+      void showShelf()
+      break
+    case 'exit':
+      if (Capacitor.isNativePlatform()) await App.exitApp()
+      break
+  }
+})
 
 void showShelfOrSettings()
