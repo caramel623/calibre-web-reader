@@ -22,13 +22,17 @@ const BOTTOM_PAD = 16
 // Keep this much line-box blank on each side when snapping to whole lines.
 const MIN_SIDE_PAD = 12
 
-// Side blank is chosen so a whole number of vertical lines fills the page;
-// any fractional line would otherwise pile up on the left/bottom edge.
-export function sidePadding(viewportWidth: number, fontSize: number): number {
+// Side blank is chosen so a whole number of lines fills the page; any
+// fractional line would otherwise pile up on the left/bottom edge. The right
+// side holds back one extra line (a vertical-rl column) for the floating ball.
+export function sidePadding(viewportWidth: number, fontSize: number): { left: number; right: number } {
   const pitch = fontSize * LINE_HEIGHT
   const lines = Math.max(1, Math.floor((viewportWidth - MIN_SIDE_PAD * 2) / pitch))
   // Floor so the line count always fits even with fractional layout rounding.
-  return Math.max(0, Math.floor((viewportWidth - lines * pitch) / 2))
+  const left = Math.max(0, Math.floor((viewportWidth - lines * pitch) / 2))
+  if (lines < 2) return { left, right: left }
+  const right = Math.max(left, Math.floor(viewportWidth - left - (lines - 1) * pitch))
+  return { left, right }
 }
 
 export function buildBookCss(prefs: ReaderPrefs): string {
@@ -106,10 +110,10 @@ export async function openBook(
 
   const applyInsets = (fontSize: number) => {
     const width = Math.floor(container.getBoundingClientRect().width)
-    const padX = sidePadding(width, fontSize)
+    const pad = sidePadding(width, fontSize)
     container.style.padding =
-      `calc(${TOP_PAD}px + env(safe-area-inset-top)) ${padX}px ` +
-      `calc(${BOTTOM_PAD}px + env(safe-area-inset-bottom))`
+      `calc(${TOP_PAD}px + env(safe-area-inset-top)) ${pad.right}px ` +
+      `calc(${BOTTOM_PAD}px + env(safe-area-inset-bottom)) ${pad.left}px`
   }
   const onResize = () => applyInsets(currentPrefs.fontSize)
   window.addEventListener('resize', onResize)
