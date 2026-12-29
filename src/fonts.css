@@ -3,16 +3,33 @@
   height: 100dvh;
   display: flex;
   flex-direction: column;
+  position: relative;
 }
-.reader-chrome { flex: none; }
+/* Menu overlays the page so showing/hiding it never resizes or re-paginates the reader. */
+.reader-chrome {
+  position: absolute;
+  inset: 0;
+  z-index: 10;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  pointer-events: none;
+}
+.reader-chrome .ios-bar,
+.reader-chrome .reader-bar { pointer-events: auto; }
 .reader-chrome .ios-bar {
   margin: 0;
   padding: calc(4px + env(safe-area-inset-top)) 6px 4px;
-  border-bottom: none;
-  background: transparent;
+  border-bottom: 1.5px solid currentColor;
   min-height: 48px;
 }
 .reader-chrome .ios-bar .ios-title { font-size: 16px; }
+.reader-root[data-theme='paper'] .reader-chrome .ios-bar,
+.reader-root[data-theme='paper'] .reader-chrome .reader-bar { background: #fbfaf7; color: #16130f; }
+.reader-root[data-theme='sepia'] .reader-chrome .ios-bar,
+.reader-root[data-theme='sepia'] .reader-chrome .reader-bar { background: #f0e3c8; color: #43302b; }
+.reader-root[data-theme='night'] .reader-chrome .ios-bar,
+.reader-root[data-theme='night'] .reader-chrome .reader-bar { background: #1c1a17; color: #ddd6c9; }
 .reader-root[data-theme='night'] .reader-chrome .ios-back,
 .reader-root[data-theme='night'] .reader-chrome .ios-title { color: #ddd6c9; }
 
@@ -51,7 +68,8 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: calc(8px + env(safe-area-inset-top)) 10px 8px;
+  padding: 8px 10px calc(8px + env(safe-area-inset-bottom));
+  border-top: 1.5px solid currentColor;
   flex-wrap: wrap;
 }
 .reader-root[data-theme='night'] .reader-bar { color: #ddd6c9; }
