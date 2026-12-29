@@ -286,7 +286,6 @@ export async function showShelf(deps: ShelfDeps) {
                 </span>
               </button>
               <div class="book-actions">
-                <span class="badge local">已下載</span>
                 <button class="chip" data-assign="${esc(b.id)}">書架</button>
                 <button class="chip" data-remove="${esc(b.id)}">移除</button>
               </div>

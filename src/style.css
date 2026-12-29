@@ -267,14 +267,18 @@ button:focus-visible, input:focus-visible, a:focus-visible {
   font-weight: 400;
 }
 .book-actions {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
   gap: 6px;
   padding: 0 10px 10px;
 }
-.book-actions .badge { margin: 0; }
-.book-actions .chip { padding: 4px 10px; min-height: 34px; font-size: 13px; font-weight: 700; }
+.book-actions .chip {
+  padding: 4px 6px;
+  min-height: 34px;
+  font-size: 13px;
+  font-weight: 700;
+  white-space: nowrap;
+}
 
 .shelf-chips { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0 14px; }
 .shelf-chips .chip {
