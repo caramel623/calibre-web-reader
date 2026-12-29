@@ -13,6 +13,24 @@ const THEMES: Record<ReaderTheme, { bg: string; fg: string }> = {
 const FONT_IMPORT =
   "@import url('https://fonts.googleapis.com/css2?family=LXGW+WenKai+TC&family=Noto+Sans+TC:wght@400;600&family=Noto+Serif+TC:wght@400;600&display=swap');"
 
+const LINE_HEIGHT = 1.9
+// Host-side blank plus foliate's own 1.5 × FOLIATE_MARGIN (16 grid + 8 pad)
+// leaves ~one MoMoBook floating ball (40 CSS px) outside the safe area.
+const FOLIATE_MARGIN = 16
+const TOP_PAD = 13
+const BOTTOM_PAD = 16
+// Keep this much line-box blank on each side when snapping to whole lines.
+const MIN_SIDE_PAD = 12
+
+// Side blank is chosen so a whole number of vertical lines fills the page;
+// any fractional line would otherwise pile up on the left/bottom edge.
+export function sidePadding(viewportWidth: number, fontSize: number): number {
+  const pitch = fontSize * LINE_HEIGHT
+  const lines = Math.max(1, Math.floor((viewportWidth - MIN_SIDE_PAD * 2) / pitch))
+  // Floor so the line count always fits even with fractional layout rounding.
+  return Math.max(0, Math.floor((viewportWidth - lines * pitch) / 2))
+}
+
 export function buildBookCss(prefs: ReaderPrefs): string {
   const t = THEMES[prefs.theme]
   return `${FONT_IMPORT}
@@ -22,13 +40,15 @@ body {
   text-orientation: mixed;
   font-family: "${prefs.fontFamily}", "Noto Serif TC", "Noto Serif CJK TC", serif;
   font-size: ${prefs.fontSize}px;
-  line-height: 1.9;
+  line-height: ${LINE_HEIGHT};
+  orphans: 1;
+  widows: 1;
   color: ${t.fg};
   /* !important beats foliate's inline body.style.background='none',
      which otherwise leaves the WebView canvas white (breaks night theme). */
   background: ${t.bg} !important;
 }
-p { text-align: justify; }
+p { text-align: justify; orphans: 1; widows: 1; }
 a { color: ${t.fg}; }
 img { max-inline-size: 100%; max-block-size: 100%; }
 `
@@ -61,13 +81,14 @@ export function configureRenderer(renderer: { setAttribute(name: string, value: 
   // One full screen = one page: foliate's vertical default packs 2 columns
   // per screen height (half-height columns); force a single full-height column.
   renderer.setAttribute('max-column-count', '1')
-  // foliate caps the text block at 720px (max-inline-size), which leaves big
-  // empty bands top/bottom in vertical mode. Lift the cap so only its 48px
-  // margin stays (about one floating-ball width on the e-reader).
+  // foliate caps the text block at max-inline-size (720px default), leaving big
+  // empty bands; lift the cap so the page fills the host.
   renderer.setAttribute('max-inline-size', '2000px')
-  // foliate's default 7% gap becomes ~93px CSS side padding in vertical mode;
-  // 5% keeps the side blank about one floating-ball width too.
-  renderer.setAttribute('gap', '5%')
+  // Margins and safe areas are owned by the host padding in openBook. Keep a
+  // small nonzero margin: col boxes must not touch the next page band, or
+  // foliate's visible-range CFI picks up the previous page and progress drifts.
+  renderer.setAttribute('margin', `${FOLIATE_MARGIN}px`)
+  renderer.setAttribute('gap', '0%')
 }
 
 export async function openBook(
@@ -82,6 +103,17 @@ export async function openBook(
   let destroyed = false
   let lastIndex = 0
   let lastChapterLabel = ''
+
+  const applyInsets = (fontSize: number) => {
+    const width = Math.floor(container.getBoundingClientRect().width)
+    const padX = sidePadding(width, fontSize)
+    container.style.padding =
+      `calc(${TOP_PAD}px + env(safe-area-inset-top)) ${padX}px ` +
+      `calc(${BOTTOM_PAD}px + env(safe-area-inset-bottom))`
+  }
+  const onResize = () => applyInsets(currentPrefs.fontSize)
+  window.addEventListener('resize', onResize)
+  applyInsets(currentPrefs.fontSize)
 
   const flattenToc = (items: { label?: string; href?: string; subitems?: unknown[] }[] = []): { label: string; href: string }[] =>
     items.flatMap((item) => {
@@ -226,6 +258,7 @@ export async function openBook(
     async applyPrefs(p: ReaderPrefs) {
       const verticalChanged = p.vertical !== currentPrefs.vertical
       currentPrefs = { ...p }
+      applyInsets(p.fontSize)
       if (verticalChanged) {
         const cfi = view?.lastLocation?.cfi
         view?.close()
@@ -239,6 +272,7 @@ export async function openBook(
     },
     destroy() {
       destroyed = true
+      window.removeEventListener('resize', onResize)
       if (turnTimer) clearTimeout(turnTimer)
       view?.close()
       view = null
