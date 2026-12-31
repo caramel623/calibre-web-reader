@@ -36,6 +36,12 @@ describe('buildBookCss', () => {
     expect(css).toContain('LXGW+WenKai+TC')
   })
 
+  test('vertical mode zeroes paragraph side margins so every column keeps the line grid', () => {
+    const css = buildBookCss(base)
+    expect(css).toContain('margin: 0 !important; text-indent: 2em;')
+    expect(buildBookCss({ ...base, vertical: false })).not.toContain('text-indent: 2em')
+  })
+
   test('never uses a universal font-family selector (protects embedded-font books)', () => {
     expect(buildBookCss(base)).not.toMatch(/\*\s*\{[^}]*font-family/)
   })

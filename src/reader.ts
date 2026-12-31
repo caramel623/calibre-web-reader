@@ -91,7 +91,12 @@ body {
      which otherwise leaves the WebView canvas white (breaks night theme). */
   background: ${t.bg} !important;
 }
-p { text-align: justify; orphans: 1; widows: 1; }
+p {
+  text-align: justify; orphans: 1; widows: 1;
+  /* In vertical-rl, default p margins run sideways and break the line grid,
+     leaving lopsided left/right page margins. Indent like vertical type. */
+  ${prefs.vertical ? 'margin: 0 !important; text-indent: 2em;' : ''}
+}
 a { color: ${t.fg}; }
 img { max-inline-size: 100%; max-block-size: 100%; }
 `
