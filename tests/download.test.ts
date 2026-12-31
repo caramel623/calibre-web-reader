@@ -28,6 +28,7 @@ vi.mock('../src/storageDir', () => ({
 
 const fsWrites: { path: string; data: string }[] = []
 const fsMkdirs: { path: string; recursive?: boolean }[] = []
+const fsDelete = vi.hoisted(() => vi.fn(async () => {}))
 vi.mock('@capacitor/filesystem', () => ({
   Directory: { Data: 'DATA' },
   Filesystem: {
@@ -39,6 +40,7 @@ vi.mock('@capacitor/filesystem', () => ({
       return { uri: 'file:///' + opts.path }
     }),
     readFile: vi.fn(),
+    deleteFile: fsDelete,
   },
 }))
 
@@ -54,7 +56,15 @@ vi.mock('@capacitor/preferences', () => ({
   },
 }))
 
-import { downloadBook, fetchBlobWithAuth, importBookFile, scanCustomLibrary } from '../src/download'
+import {
+  bookFilePath,
+  deleteLocalBook,
+  downloadBook,
+  fetchBlobWithAuth,
+  importBookFile,
+  scanCustomLibrary,
+} from '../src/download'
+import { hashString } from '../src/hash'
 import {
   addBookmark,
   exportRecords,
@@ -155,7 +165,7 @@ describe('downloadBook', () => {
     customWrite.mockRejectedValueOnce(new Error('permission revoked'))
     stubFetch(new Uint8Array([0x50, 0x4b, 3, 4, 7, 7]))
     const rec = await downloadBook(entry, creds)
-    expect(rec.filePath).toBe('books/urn_uuid_aaa.epub')
+    expect(rec.filePath).toBe('books/urn_uuid_aaa-' + hashString('urn:uuid:aaa') + '.epub')
     expect(fsWrites).toHaveLength(1)
   })
 
@@ -165,9 +175,30 @@ describe('downloadBook', () => {
     expect(rec.id).toBe('urn:uuid:aaa')
     expect(rec.downloadUrl).toBe(entry.downloadUrl)
     expect(rec.title).toBe('測試小說')
-    expect(rec.filePath).toBe('books/urn_uuid_aaa.epub')
+    expect(rec.filePath).toBe('books/urn_uuid_aaa-' + hashString('urn:uuid:aaa') + '.epub')
     expect(fsWrites).toHaveLength(1)
     expect(atob(fsWrites[0].data)).toContain('PK')
+  })
+
+  test('resolves a root-relative download URL against the server and keeps auth', async () => {
+    prefStore.set(
+      'settings',
+      JSON.stringify({ serverUrl: 'https://book.example/opds', username: 'u', password: 'p' }),
+    )
+    stubFetch(new Uint8Array([0x50, 0x4b, 3, 4, 1]))
+    const rec = await downloadBook({ ...entry, downloadUrl: '/opds/download/1' }, creds)
+    expect(httpGet.mock.calls[0][0].url).toBe('https://book.example/opds/download/1')
+    expect(httpGet.mock.calls[0][0].headers.Authorization).toMatch(/^Basic /)
+    expect(rec.downloadUrl).toBe('https://book.example/opds/download/1')
+  })
+})
+
+describe('bookFilePath', () => {
+  test('appends a hash so ids that sanitize to the same name do not collide', () => {
+    expect(bookFilePath('urn:uuid:a')).not.toBe(bookFilePath('urn_uuid_a'))
+    expect(bookFilePath('urn:uuid:aaa')).toBe(
+      'books/urn_uuid_aaa-' + hashString('urn:uuid:aaa') + '.epub',
+    )
   })
 })
 
@@ -316,7 +347,8 @@ describe('scanCustomLibrary', () => {
       { uri: 'content://tree/b.pdf', name: 'B.pdf' },
     ])
     await upsertBook({ id: 'old', title: 'A', filePath: 'content://tree/a.pdf', format: 'pdf' })
-    const added = await scanCustomLibrary()
+    const { added, failed } = await scanCustomLibrary()
+    expect(failed).toEqual([])
     expect(added.map((r) => r.title)).toEqual(['B'])
     expect(added[0].format).toBe('pdf')
     expect(added[0].filePath).toBe('content://tree/b.pdf')
@@ -329,9 +361,23 @@ describe('scanCustomLibrary', () => {
       { uri: 'content://tree/x.txt', name: '書.txt' },
       { uri: 'content://tree/x.epub', name: '書.epub' },
     ])
-    const added = await scanCustomLibrary()
+    const { added, failed } = await scanCustomLibrary()
+    expect(failed).toEqual([])
     expect(added.map((r) => r.filePath)).toEqual(['content://tree/x.epub'])
     expect(customRead).not.toHaveBeenCalled()
+  })
+
+  test('skips a TXT whose sanitized output name matches an existing EPUB', async () => {
+    setDir()
+    customList.mockResolvedValueOnce([
+      { uri: 'content://tree/colon.txt', name: 'a:b.txt' },
+      { uri: 'content://tree/san.epub', name: 'a_b.epub' },
+    ])
+    const { added, failed } = await scanCustomLibrary()
+    expect(failed).toEqual([])
+    expect(added.map((r) => r.filePath)).toEqual(['content://tree/san.epub'])
+    expect(customRead).not.toHaveBeenCalled()
+    expect(customWrite).not.toHaveBeenCalled()
   })
 
   test('converts a lone TXT to EPUB and records the new EPUB path', async () => {
@@ -339,11 +385,24 @@ describe('scanCustomLibrary', () => {
     customList.mockResolvedValueOnce([{ uri: 'content://tree/t.txt', name: '小說.txt' }])
     customRead.mockResolvedValueOnce(new Blob(['第一章 開始\n\n內容。'], { type: 'text/plain' }))
     customWrite.mockResolvedValueOnce('content://tree/doc/convert.epub')
-    const added = await scanCustomLibrary()
+    const { added, failed } = await scanCustomLibrary()
+    expect(failed).toEqual([])
     expect(added.map((r) => r.title)).toEqual(['小說'])
     expect(added[0].filePath).toBe('content://tree/doc/convert.epub')
     expect(added[0].format).toBe('epub')
     expect(customWrite.mock.calls[0][1]).toBe('小說.epub')
+  })
+
+  test('reports files it could not read in failed and keeps scanning', async () => {
+    setDir()
+    customList.mockResolvedValueOnce([
+      { uri: 'content://tree/a.epub', name: 'A.epub' },
+      { uri: 'content://tree/b.txt', name: 'B.txt' },
+    ])
+    customRead.mockRejectedValueOnce(new Error('permission revoked'))
+    const { added, failed } = await scanCustomLibrary()
+    expect(added.map((r) => r.title)).toEqual(['A'])
+    expect(failed).toEqual(['B.txt'])
   })
 
   test('drops scanned file: records whose file is no longer in the folder', async () => {
@@ -352,15 +411,36 @@ describe('scanCustomLibrary', () => {
     await upsertBook({ id: 'manual:keep', title: '手動', filePath: 'content://tree/manual.epub' })
     await upsertBook({ id: 'urn:keep', title: 'OPDS', filePath: 'content://tree/opds.epub' })
     customList.mockResolvedValueOnce([])
-    await scanCustomLibrary()
+    const { failed } = await scanCustomLibrary()
+    expect(failed).toEqual([])
     expect((await getBooks()).map((b) => b.id)).toEqual(['manual:keep', 'urn:keep'])
   })
 
   test('keeps everything when listing fails or no folder is set', async () => {
     prefStore.clear()
     await upsertBook({ id: 'file:x', title: 'X', filePath: 'content://tree/x.epub' })
-    await scanCustomLibrary()
+    const { added, failed } = await scanCustomLibrary()
+    expect(added).toEqual([])
+    expect(failed).toEqual([])
     expect((await getBooks()).map((b) => b.id)).toEqual(['file:x'])
+  })
+})
+
+describe('deleteLocalBook', () => {
+  test('keeps the record when the file delete fails (e.g. permission denied)', async () => {
+    await upsertBook({ id: 'b-del', title: '刪不掉', filePath: 'books/b-del.epub' })
+    fsDelete.mockRejectedValueOnce(new Error('permission denied'))
+    await expect(deleteLocalBook({ id: 'b-del', title: '刪不掉', filePath: 'books/b-del.epub' })).rejects.toThrow(
+      /permission denied/,
+    )
+    expect((await getBooks()).map((b) => b.id)).toContain('b-del')
+  })
+
+  test('removes the record when the file is already gone (not found)', async () => {
+    await upsertBook({ id: 'b-gone', title: '已消失', filePath: 'books/b-gone.epub' })
+    fsDelete.mockRejectedValueOnce(new Error('ENOENT: no such file or directory'))
+    await deleteLocalBook({ id: 'b-gone', title: '已消失', filePath: 'books/b-gone.epub' })
+    expect((await getBooks()).map((b) => b.id)).not.toContain('b-gone')
   })
 })
 

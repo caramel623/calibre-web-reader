@@ -100,12 +100,26 @@ export function normalizeOpdsUrl(raw: string): string {
   }
 }
 
-export async function fetchOpds(url: string, creds: Credentials): Promise<OpdsFeed> {
+export function sameOrigin(a: string, b: string): boolean {
+  try {
+    return new URL(a).origin === new URL(b).origin
+  } catch {
+    return false
+  }
+}
+
+export async function fetchOpds(
+  url: string,
+  creds: Credentials,
+  authBase: string,
+): Promise<OpdsFeed> {
   // Native HTTP (CapacitorHttp) bypasses WebView CORS: Calibre-Web does not
-  // answer CORS preflights, and every request carries an Authorization header.
+  // answer CORS preflights. Only send credentials to the configured server
+  // origin; feed links (e.g. next pages) may point elsewhere.
+  const target = normalizeOpdsUrl(url)
   const res = await CapacitorHttp.get({
-    url: normalizeOpdsUrl(url),
-    headers: { Authorization: basicAuthHeader(creds) },
+    url: target,
+    headers: sameOrigin(target, authBase) ? { Authorization: basicAuthHeader(creds) } : {},
     responseType: 'text',
   })
   if (res.status < 200 || res.status >= 300)

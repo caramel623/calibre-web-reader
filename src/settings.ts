@@ -131,7 +131,7 @@ export async function showSettingsScreen(deps: SettingsDeps) {
     status.className = 'status'
     status.textContent = '連線中…'
     try {
-      const feed = await fetchOpds(settings.serverUrl, settings)
+      const feed = await fetchOpds(settings.serverUrl, settings, settings.serverUrl)
       status.className = 'status ok'
       status.textContent = `連線成功：${feed.title || settings.serverUrl}`
     } catch (err) {
@@ -168,11 +168,12 @@ export async function showSettingsScreen(deps: SettingsDeps) {
     status.className = 'status'
     status.textContent = '掃描中…'
     try {
-      const added = await scanCustomLibrary()
-      status.className = 'status ok'
+      const { added, failed } = await scanCustomLibrary()
+      const failedMsg = failed.length ? `；無法處理 ${failed.length} 個（${failed.join('、')}）` : ''
+      status.className = failed.length ? 'status error' : 'status ok'
       status.textContent = added.length
-        ? `新增 ${added.length} 本：${added.map((b) => b.title).join('、')}`
-        : '沒有新書（或尚未設定下載目錄）。'
+        ? `新增 ${added.length} 本：${added.map((b) => b.title).join('、')}${failedMsg}`
+        : `沒有新書（或尚未設定下載目錄）。${failedMsg}`
     } catch (err) {
       status.className = 'status error'
       status.textContent = `掃描失敗：${err instanceof Error ? err.message : String(err)}`

@@ -1,5 +1,18 @@
 import { Preferences } from '@capacitor/preferences'
 
+// Serializes every read-modify-write so concurrent writers cannot clobber each other.
+let writeChain: Promise<unknown> = Promise.resolve()
+
+function enqueueWrite<T>(job: () => Promise<T>): Promise<T> {
+  const result = writeChain.then(job)
+  // A failed job must not stall the queue.
+  writeChain = result.then(
+    () => undefined,
+    () => undefined,
+  )
+  return result
+}
+
 export interface Settings {
   serverUrl: string
   username: string
@@ -75,11 +88,19 @@ export async function loadShelves(): Promise<Shelf[]> {
 }
 
 export async function saveShelves(shelves: Shelf[]): Promise<void> {
+  await enqueueWrite(() => saveShelvesRaw(shelves))
+}
+
+async function saveShelvesRaw(shelves: Shelf[]): Promise<void> {
   await Preferences.set({ key: SHELVES_KEY, value: JSON.stringify(shelves) })
 }
 
-export async function updateBooks(fn: (books: BookRecord[]) => BookRecord[]): Promise<void> {
-  await saveBooks(fn(await loadBooks()))
+export async function updateBooks(
+  fn: (books: BookRecord[]) => BookRecord[],
+): Promise<void> {
+  await enqueueWrite(async () => {
+    await saveBooks(fn(await loadBooks()))
+  })
 }
 
 export async function removeBooks(ids: string[]): Promise<void> {
@@ -126,6 +147,10 @@ export async function loadReaderPrefs(): Promise<ReaderPrefs> {
 }
 
 export async function saveReaderPrefs(p: ReaderPrefs): Promise<void> {
+  await enqueueWrite(() => saveReaderPrefsRaw(p))
+}
+
+async function saveReaderPrefsRaw(p: ReaderPrefs): Promise<void> {
   await Preferences.set({ key: READER_PREFS_KEY, value: JSON.stringify(p) })
 }
 
@@ -139,6 +164,10 @@ export async function loadSettings(): Promise<Settings> {
 }
 
 export async function saveSettings(s: Settings): Promise<void> {
+  await enqueueWrite(() => saveSettingsRaw(s))
+}
+
+async function saveSettingsRaw(s: Settings): Promise<void> {
   await Preferences.set({ key: SETTINGS_KEY, value: JSON.stringify(s) })
 }
 
@@ -152,12 +181,14 @@ async function saveBooks(books: BookRecord[]): Promise<void> {
 }
 
 export async function upsertBook(record: BookRecord): Promise<BookRecord[]> {
-  const books = await loadBooks()
-  const i = books.findIndex((b) => b.id === record.id)
-  if (i >= 0) books[i] = { ...books[i], ...record }
-  else books.push(record)
-  await saveBooks(books)
-  return books
+  return enqueueWrite(async () => {
+    const books = await loadBooks()
+    const i = books.findIndex((b) => b.id === record.id)
+    if (i >= 0) books[i] = { ...books[i], ...record }
+    else books.push(record)
+    await saveBooks(books)
+    return books
+  })
 }
 
 export async function getBooks(): Promise<BookRecord[]> {
@@ -183,16 +214,22 @@ export async function flushProgressSave(): Promise<void> {
 }
 
 export async function addBookmark(bookId: string, bookmark: Bookmark): Promise<void> {
-  const rec = await getBook(bookId)
-  const bookmarks = [...(rec?.bookmarks ?? [])]
-  if (!bookmarks.some((b) => b.cfi === bookmark.cfi)) bookmarks.push(bookmark)
-  await upsertBook({ id: bookId, bookmarks })
+  await updateBooks((books) => {
+    const i = books.findIndex((b) => b.id === bookId)
+    if (i < 0) return [...books, { id: bookId, bookmarks: [bookmark] }]
+    const bookmarks = books[i].bookmarks ?? []
+    if (bookmarks.some((b) => b.cfi === bookmark.cfi)) return books
+    return books.map((b, j) => (j === i ? { ...b, bookmarks: [...bookmarks, bookmark] } : b))
+  })
 }
 
 export async function removeBookmark(bookId: string, cfi: string): Promise<void> {
-  const rec = await getBook(bookId)
-  const bookmarks = (rec?.bookmarks ?? []).filter((b) => b.cfi !== cfi)
-  await upsertBook({ id: bookId, bookmarks })
+  await updateBooks((books) => {
+    const i = books.findIndex((b) => b.id === bookId)
+    if (i < 0) return books
+    const bookmarks = (books[i].bookmarks ?? []).filter((b) => b.cfi !== cfi)
+    return books.map((b, j) => (j === i ? { ...b, bookmarks } : b))
+  })
 }
 
 export interface ExportedRecords {
@@ -220,6 +257,7 @@ export function mergeImportedBooks(
 ): BookRecord[] {
   const byId = new Map(local.map((b) => [b.id, b]))
   for (const inc of imported) {
+    if (typeof inc.id !== 'string') continue
     const cur = byId.get(inc.id)
     if (!cur) {
       byId.set(inc.id, inc)
@@ -240,18 +278,54 @@ export function mergeImportedBooks(
   return [...byId.values()]
 }
 
-export async function importRecords(json: string): Promise<number> {
-  const data = JSON.parse(json) as ExportedRecords
-  if (!Array.isArray(data.books)) throw new Error('記錄檔格式錯誤')
-  const merged = mergeImportedBooks(await loadBooks(), data.books)
-  await saveBooks(merged)
-  if (data.readerPrefs) await saveReaderPrefs(data.readerPrefs)
-  if (data.shelves?.length) {
-    const byId = new Map((await loadShelves()).map((s) => [s.id, s]))
-    for (const s of data.shelves) byId.set(s.id, s)
-    await saveShelves([...byId.values()])
+const READER_THEMES: ReaderTheme[] = ['paper', 'sepia', 'night']
+const READER_FONT_FAMILIES = ['Noto Serif TC', 'LXGW WenKai TC', 'Noto Sans TC']
+
+function sanitizeReaderPrefs(input?: Partial<ReaderPrefs>): ReaderPrefs | null {
+  if (!input || typeof input !== 'object') return null
+  const theme = READER_THEMES.includes(input.theme as ReaderTheme)
+    ? (input.theme as ReaderTheme)
+    : DEFAULT_READER_PREFS.theme
+  const fontFamily = READER_FONT_FAMILIES.includes(input.fontFamily ?? '')
+    ? (input.fontFamily as string)
+    : DEFAULT_READER_PREFS.fontFamily
+  const fontSize =
+    typeof input.fontSize === 'number' && Number.isFinite(input.fontSize)
+      ? Math.min(32, Math.max(14, input.fontSize))
+      : DEFAULT_READER_PREFS.fontSize
+  return {
+    vertical:
+      typeof input.vertical === 'boolean' ? input.vertical : DEFAULT_READER_PREFS.vertical,
+    invertVolumeKeys:
+      typeof input.invertVolumeKeys === 'boolean'
+        ? input.invertVolumeKeys
+        : DEFAULT_READER_PREFS.invertVolumeKeys,
+    fontFamily,
+    fontSize,
+    theme,
   }
-  return data.books.length
+}
+
+export async function importRecords(json: string): Promise<number> {
+  const data = JSON.parse(json) as Partial<ExportedRecords>
+  if (!Array.isArray(data.books)) throw new Error('記錄檔格式錯誤')
+  const imported = data.books
+  const readerPrefs = sanitizeReaderPrefs(data.readerPrefs)
+  const shelves = Array.isArray(data.shelves)
+    ? data.shelves.filter((s) => !!s && typeof s.id === 'string' && typeof s.name === 'string')
+    : []
+  // One queued job: nested enqueueWrite calls would deadlock the chain.
+  await enqueueWrite(async () => {
+    const merged = mergeImportedBooks(await loadBooks(), imported)
+    await saveBooks(merged)
+    if (readerPrefs) await saveReaderPrefsRaw(readerPrefs)
+    if (shelves.length) {
+      const byId = new Map((await loadShelves()).map((s) => [s.id, s]))
+      for (const s of shelves) byId.set(s.id, s)
+      await saveShelvesRaw([...byId.values()])
+    }
+  })
+  return imported.length
 }
 
 export function upsertProgress(id: string, cfi: string, fraction: number): Promise<void> {

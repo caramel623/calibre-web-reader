@@ -2,18 +2,10 @@ import { CapacitorHttp } from '@capacitor/core'
 import { Directory, Filesystem } from '@capacitor/filesystem'
 import { base64ToBytes, bytesToBase64 } from './base64'
 import { hashString } from './hash'
-import { basicAuthHeader, type Credentials, type OpdsEntry } from './opds'
+import { basicAuthHeader, sameOrigin, type Credentials, type OpdsEntry } from './opds'
 import { deleteCustomFile, listCustomFiles, readCustomFile, writeToCustomDir } from './storageDir'
 import { loadSettings, removeBooks, upsertBook, getBooks, type BookRecord } from './store'
 import { convertTxtToEpub } from './txt'
-
-export function sameOrigin(a: string, b: string): boolean {
-  try {
-    return new URL(a).origin === new URL(b).origin
-  } catch {
-    return false
-  }
-}
 
 export function isZipBytes(bytes: Uint8Array): boolean {
   return bytes[0] === 0x50 && bytes[1] === 0x4b && bytes[2] === 0x03 && bytes[3] === 0x04
@@ -52,13 +44,18 @@ export async function fetchBlobWithAuth(
 }
 
 export function bookFilePath(id: string): string {
-  return 'books/' + id.replace(/[^A-Za-z0-9._-]/g, '_') + '.epub'
+  // Hash suffix: sanitizing alone collides (e.g. "urn:uuid:a" vs "urn_uuid_a").
+  return 'books/' + id.replace(/[^A-Za-z0-9._-]/g, '_') + '-' + hashString(id) + '.epub'
 }
 
 export async function downloadBook(entry: OpdsEntry, creds: Credentials): Promise<BookRecord> {
   if (!entry.downloadUrl) throw new Error('Entry has no download link')
   const settings = await loadSettings()
-  const blob = await fetchBlobWithAuth(entry.downloadUrl, creds, settings.serverUrl)
+  // OPDS feeds may carry root-relative links; resolve them against the server.
+  const downloadUrl = /^[a-z][a-z0-9+.-]*:/i.test(entry.downloadUrl)
+    ? entry.downloadUrl
+    : new URL(entry.downloadUrl, settings.serverUrl).toString()
+  const blob = await fetchBlobWithAuth(downloadUrl, creds, settings.serverUrl)
   const bytes = new Uint8Array(await blob.arrayBuffer())
   if (!isZipBytes(bytes)) throw new Error('Downloaded data is not an EPUB (bad signature)')
   const internalPath = bookFilePath(entry.id)
@@ -87,7 +84,7 @@ export async function downloadBook(entry: OpdsEntry, creds: Credentials): Promis
     title: entry.title,
     authors: entry.authors,
     filePath,
-    downloadUrl: entry.downloadUrl,
+    downloadUrl,
     coverUrl: entry.coverUrl,
     format: 'epub',
   }
@@ -166,22 +163,25 @@ export async function deleteLocalBook(record: BookRecord): Promise<void> {
     try {
       if (path.startsWith('content://')) await deleteCustomFile(path)
       else await Filesystem.deleteFile({ path, directory: Directory.Data })
-    } catch {
-      // already gone (or file lives outside our reach); still drop the record
+    } catch (err) {
+      // Deleting an already-gone file is fine; other errors (e.g. permission
+      // denied) must surface so the record is kept and the user can retry.
+      const msg = err instanceof Error ? err.message : String(err)
+      if (!/not\s*found|no such file|does not exist|不存在/i.test(msg)) throw err
     }
   }
   await removeBooks([record.id])
 }
 
-export async function scanCustomLibrary(): Promise<BookRecord[]> {
+export async function scanCustomLibrary(): Promise<{ added: BookRecord[]; failed: string[] }> {
   const settings = await loadSettings()
   const treeUri = settings.downloadDirUri
-  if (!treeUri) return []
+  if (!treeUri) return { added: [], failed: [] }
   let files: { uri: string; name: string }[] = []
   try {
     files = await listCustomFiles(treeUri)
   } catch {
-    return []
+    return { added: [], failed: [] }
   }
   const existing = await getBooks()
   const listed = new Set(files.map((f) => f.uri))
@@ -194,6 +194,7 @@ export async function scanCustomLibrary(): Promise<BookRecord[]> {
     files.filter((f) => f.name.toLowerCase().endsWith('.epub')).map((f) => f.name.toLowerCase()),
   )
   const added: BookRecord[] = []
+  const failed: string[] = []
   for (const f of files) {
     const ext = f.name.toLowerCase().split('.').pop() ?? ''
     if (!['epub', 'pdf', 'txt'].includes(ext)) continue
@@ -201,11 +202,16 @@ export async function scanCustomLibrary(): Promise<BookRecord[]> {
     const base = f.name.replace(/\.[^.]+$/, '')
     try {
       if (ext === 'txt') {
-        if (epubNames.has((base + '.epub').toLowerCase())) continue
+        // Check the sanitized output name: an existing "a_b.epub" must not be
+        // overwritten by converting "a:b.txt", nor by a sibling TXT whose
+        // name sanitizes to the same target within this same scan.
+        const outName = sanitizeName(base) + '.epub'
+        if (epubNames.has(outName.toLowerCase())) continue
         const blob = await readCustomFile(f.uri)
         const epub = await convertTxtToEpub(blob, base)
         const bytes = new Uint8Array(await epub.arrayBuffer())
-        const uri = await writeToCustomDir(treeUri, base + '.epub', bytes)
+        const uri = await writeToCustomDir(treeUri, outName, bytes)
+        epubNames.add(outName.toLowerCase())
         const rec: BookRecord = {
           id: 'file:' + hashString(f.uri),
           title: base,
@@ -227,10 +233,11 @@ export async function scanCustomLibrary(): Promise<BookRecord[]> {
         added.push(rec)
       }
     } catch {
-      // skip unreadable entries (e.g. permission lost)
+      // unreadable entry (e.g. permission lost): report it, keep scanning
+      failed.push(f.name)
     }
   }
-  return added
+  return { added, failed }
 }
 
 export async function readBookBlob(filePath: string): Promise<Blob> {

@@ -107,10 +107,13 @@ public class StorageDirPlugin extends Plugin {
                     }
                 }
             }
+            String mimeType = name.toLowerCase().endsWith(".pdf")
+                ? "application/pdf"
+                : "application/epub+zip";
             Uri newDoc = DocumentsContract.createDocument(
                 resolver,
                 children,
-                "application/epub+zip",
+                mimeType,
                 name
             );
             if (newDoc == null) {

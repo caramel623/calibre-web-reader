@@ -51,4 +51,20 @@ describe('convertTxtToEpub', () => {
     expect(xhtml).toContain('內容一。')
     expect(xhtml).toContain('第一章 開始')
   })
+
+  test('strips XML-illegal control characters so the generated XHTML parses', async () => {
+    const blob = await convertTxtToEpub(
+      new Blob(['第一章 開始\n\n內\u0007容一。\f第二段\u0007。'], { type: 'text/plain' }),
+      '控制字元\u0007測試',
+    )
+    const zip = await JSZip.loadAsync(await blob.arrayBuffer())
+    const opf = await zip.file('OEBPS/content.opf')!.async('string')
+    const xhtmlName = /href="([^"]+\.xhtml)"/.exec(opf)?.[1]!
+    const xhtml = await zip.file('OEBPS/' + xhtmlName)!.async('string')
+    expect(xhtml).not.toMatch(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/)
+    expect(xhtml).toContain('內容一。')
+    const doc = new DOMParser().parseFromString(xhtml, 'application/xhtml+xml')
+    expect(doc.getElementsByTagName('parsererror').length).toBe(0)
+    expect(doc.documentElement.textContent).toContain('內容一。')
+  })
 })

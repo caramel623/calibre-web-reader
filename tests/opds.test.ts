@@ -25,8 +25,20 @@ describe('fetchOpds', () => {
 
   test('normalizes a root-only URL to /opds before requesting', async () => {
     httpGet.mockResolvedValue({ status: 200, data: xml, headers: {}, url: 'https://book.example.uk/opds' })
-    await fetchOpds('https://book.example.uk', { username: 'u', password: 'p' })
+    await fetchOpds('https://book.example.uk', { username: 'u', password: 'p' }, 'https://book.example.uk/opds')
     expect(httpGet.mock.calls[0][0].url).toBe('https://book.example.uk/opds')
+  })
+
+  test('sends Authorization when the URL shares the authBase origin', async () => {
+    httpGet.mockResolvedValue({ status: 200, data: xml, headers: {}, url: 'x' })
+    await fetchOpds('https://book.example.uk/opds', { username: 'u', password: 'p' }, 'https://book.example.uk/opds')
+    expect(httpGet.mock.calls[0][0].headers.Authorization).toMatch(/^Basic /)
+  })
+
+  test('omits Authorization when a next-page URL points to another origin', async () => {
+    httpGet.mockResolvedValue({ status: 200, data: xml, headers: {}, url: 'x' })
+    await fetchOpds('https://cdn.other/opds?page=2', { username: 'u', password: 'p' }, 'https://book.example.uk/opds')
+    expect(httpGet.mock.calls[0][0].headers).toEqual({})
   })
 
   test('explains when the server returns an HTML login page instead of a feed', async () => {
@@ -37,7 +49,7 @@ describe('fetchOpds', () => {
       url: 'https://book.example.uk/login',
     })
     await expect(
-      fetchOpds('https://book.example.uk/opds', { username: 'u', password: 'p' }),
+      fetchOpds('https://book.example.uk/opds', { username: 'u', password: 'p' }, 'https://book.example.uk/opds'),
     ).rejects.toThrow(/登入頁面/)
   })
 })

@@ -55,6 +55,17 @@ export async function openPdf(
     return queue
   }
 
+  // Rotation/resize changes the container box; repaint the current page at the
+  // new scale (debounced so continuous resizes do not thrash the renderer).
+  let resizeTimer: ReturnType<typeof setTimeout> | undefined
+  const onResize = () => {
+    clearTimeout(resizeTimer)
+    resizeTimer = setTimeout(() => {
+      if (!destroyed) void show(page)
+    }, 200)
+  }
+  window.addEventListener('resize', onResize)
+
   const handle: PdfHandle = {
     async next() {
       if (page >= total) return
@@ -68,6 +79,8 @@ export async function openPdf(
     },
     destroy() {
       destroyed = true
+      clearTimeout(resizeTimer)
+      window.removeEventListener('resize', onResize)
       try {
         renderTask?.cancel()
       } catch {

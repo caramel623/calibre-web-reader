@@ -84,4 +84,21 @@ describe('openPdf', () => {
     expect(seen).toEqual([3])
     h.destroy()
   })
+
+  test('redraws the current page after a window resize (rotation)', async () => {
+    const wait = () => new Promise((r) => setTimeout(r, 400)) // > the 200ms debounce
+    const seen: number[] = []
+    const h = await openPdf(container, new Blob(['pdf']), { onPage: (p) => seen.push(p) })
+    expect(seen).toEqual([1])
+    await h.next()
+    window.dispatchEvent(new Event('resize'))
+    await wait()
+    // the current page (2) is rendered once more at the new size
+    expect(seen).toEqual([1, 2, 2])
+    h.destroy()
+    // after destroy the listener is gone: further resizes draw nothing
+    window.dispatchEvent(new Event('resize'))
+    await wait()
+    expect(seen).toEqual([1, 2, 2])
+  })
 })

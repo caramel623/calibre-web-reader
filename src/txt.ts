@@ -58,8 +58,15 @@ export function splitTxtChapters(text: string): TxtChapter[] {
   return out
 }
 
+// Drop XML 1.0 illegal control characters first: they are unrepresentable even
+// escaped and would make the generated XHTML unparseable.
 const escXml = (s: string) =>
-  s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
+  s
+    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
 
 export async function convertTxtToEpub(blob: Blob, title: string): Promise<Blob> {
   const text = decodeTxt(new Uint8Array(await blob.arrayBuffer()))

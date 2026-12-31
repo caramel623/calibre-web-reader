@@ -25,11 +25,53 @@ const MIN_SIDE_PAD = 12
 // Side blank is chosen so a whole number of lines fills the page and stays
 // centered; any fractional line would otherwise pile up on the left/bottom
 // edge. One line is held back in total (half on each side) for the floating ball.
+// The MoMoBook floating ball occupies ~14.4–54.4 CSS px at the right edge of a
+// 674 px viewport; ink sits (pitch - fontSize)/2 inside its line box, so the
+// ink-to-edge gap is pad + (pitch - fontSize)/2 and must clear the ball.
+const BALL_INK_GAP = 55
+
 export function sidePadding(viewportWidth: number, fontSize: number): number {
   const pitch = fontSize * LINE_HEIGHT
-  const lines = Math.max(1, Math.floor((viewportWidth - pitch - MIN_SIDE_PAD * 2) / pitch))
   // Floor so the line count always fits even with fractional layout rounding.
-  return Math.max(0, Math.floor((viewportWidth - lines * pitch) / 2))
+  let lines = Math.max(1, Math.floor((viewportWidth - pitch - MIN_SIDE_PAD * 2) / pitch))
+  let pad = Math.max(0, Math.floor((viewportWidth - lines * pitch) / 2))
+  // Drop one line at a time (pad grows by half a pitch each step) until the
+  // right-edge ink clears the floating ball; never below a single line.
+  while (lines > 1 && pad + (pitch - fontSize) / 2 < BALL_INK_GAP) {
+    lines -= 1
+    pad = Math.max(0, Math.floor((viewportWidth - lines * pitch) / 2))
+  }
+  return pad
+}
+
+// Scrub executable markup from chapter documents: the section iframe shares its
+// origin with the app (sandbox allow-same-origin allow-scripts), so untrusted
+// EPUB content must not run scripts or reach the parent via handlers/URLs.
+export function sanitizeBookHtml(html: string, mediaType?: string): string {
+  const xml = /xml|svg/i.test(mediaType ?? '')
+  const doc = new DOMParser().parseFromString(html, xml ? 'application/xhtml+xml' : 'text/html')
+  // XML parsing never throws; it yields a document carrying a <parsererror>.
+  if (Array.from(doc.getElementsByTagName('*')).some((el) => el.localName === 'parsererror'))
+    return ''
+  const urlAttrs = new Set(['href', 'src', 'xlink:href', 'formaction', 'action'])
+  for (const el of Array.from(doc.getElementsByTagName('*'))) {
+    if (['script', 'iframe', 'object', 'embed'].includes(el.localName)) {
+      el.remove()
+      continue
+    }
+    for (const attr of Array.from(el.attributes)) {
+      // URL parsers ignore ASCII controls/space anywhere, so "java&#10;script:"
+      // still runs; strip all of them before comparing the scheme.
+      if (/^on/i.test(attr.name)) el.removeAttributeNode(attr)
+      else if (
+        urlAttrs.has(attr.name) &&
+        attr.value.replace(/[\u0000-\u0020]/g, '').toLowerCase().startsWith('javascript:')
+      )
+        el.removeAttributeNode(attr)
+    }
+  }
+  if (xml) return doc.documentElement ? new XMLSerializer().serializeToString(doc.documentElement) : ''
+  return doc.documentElement.outerHTML
 }
 
 export function buildBookCss(prefs: ReaderPrefs): string {
@@ -200,10 +242,28 @@ export async function openBook(
     await el.open(file)
     configureRenderer(el.renderer)
     el.renderer.setStyles(buildBookCss(currentPrefs))
+    // Chapter iframes are sandboxed with allow-same-origin allow-scripts, so
+    // chapter scripts, inline on* handlers and javascript: URLs run against the
+    // parent page. Scrub them from each chapter document as foliate emits it.
+    const transformTarget = (el.book as unknown as { transformTarget?: EventTarget }).transformTarget
+    transformTarget?.addEventListener('data', (ev) => {
+      const d = (ev as CustomEvent<{ data?: unknown; type?: string }>).detail
+      if (d && typeof d.data === 'string' && /html|svg/i.test(d.type ?? ''))
+        d.data = sanitizeBookHtml(d.data, d.type)
+    })
     await el.init({ lastLocation: initialCfi, showTextStart: !initialCfi })
   }
 
-  await mount(book.initialCfi)
+  try {
+    await mount(book.initialCfi)
+  } catch (err) {
+    // The caller never gets a handle to destroy; undo everything set up so far.
+    window.removeEventListener('resize', onResize)
+    ;(view as View | null)?.close()
+    view = null
+    container.replaceChildren()
+    throw err
+  }
 
   const chapterTargets = (): { label: string; href: string; index: number }[] => {
     if (!view) return []

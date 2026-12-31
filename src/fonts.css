@@ -74,31 +74,5 @@
 }
 .reader-root[data-theme='night'] .reader-bar { color: #ddd6c9; }
 .reader-root[data-theme='night'] .reader-bar button { border-color: #8a8172; color: #ddd6c9; }
-.reader-root[data-theme='night'] .reader-bar button.primary { background: #9a3b26; border-color: #9a3b26; color: #fff8ee; }
 .reader-bar .spacer { flex: 1; }
 .reader-bar button { min-height: 44px; padding: 8px 12px; font-size: 15px; font-weight: 700; }
-
-.reader-toc {
-  position: absolute;
-  inset: 0;
-  overflow-y: auto;
-  padding: 16px 20px calc(20px + env(safe-area-inset-bottom));
-  z-index: 5;
-}
-.reader-root[data-theme='paper'] .reader-toc { background: #fbfaf7; color: #16130f; }
-.reader-root[data-theme='sepia'] .reader-toc { background: #f0e3c8; color: #43302b; }
-.reader-root[data-theme='night'] .reader-toc { background: #1c1a17; color: #ddd6c9; }
-.reader-toc .bm-row { display: flex; gap: 8px; align-items: stretch; }
-.reader-toc .bm-row button { flex: 1; }
-.reader-toc .bm-row .bm-del { flex: none; width: 52px; font-size: 20px; }
-.reader-toc button {
-  display: block;
-  width: 100%;
-  text-align: left;
-  border: none;
-  border-bottom: 1px solid currentColor;
-  border-radius: 0;
-  background: transparent;
-  color: inherit;
-  font-weight: 400;
-}

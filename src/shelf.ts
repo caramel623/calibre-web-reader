@@ -50,12 +50,15 @@ async function loadCovers(base: string) {
   )
 }
 
-let shelfNextUrl: string | undefined
-let shelfSearchUrl: string | undefined
+// Guards against stale async work from a previous shelf screen overwriting the current one.
+let shelfSession = 0
 
 export async function showShelf(deps: ShelfDeps) {
+  const session = ++shelfSession
+  deps.setFeedDepth(0)
   closeOverlay()
   const settings = await loadSettings()
+  if (session !== shelfSession) return
   const creds: Credentials = { username: settings.username, password: settings.password }
   const base = settings.serverUrl
   const cacheKey = `${base}|${settings.username}`
@@ -91,6 +94,12 @@ export async function showShelf(deps: ShelfDeps) {
   if (notice) setStatus(notice.text, notice.error ? 'error' : '')
 
   app.querySelector('#goto-settings')!.addEventListener('click', () => deps.showSettings())
+  // Per-screen state: never shared across shelf instances.
+  let shelfNextUrl: string | undefined
+  let shelfSearchUrl: string | undefined
+  let feedSeq = 0
+  let loadingMore = false
+  let opening = false
   let currentFeedUrl = base
   let feedTitle = ''
   const feedStack: string[] = []
@@ -110,41 +119,47 @@ export async function showShelf(deps: ShelfDeps) {
     `</span>`
 
   const openRecord = async (id: string, filePath: string, entry?: OpdsEntry) => {
-    setStatus('開啟中…')
-    const rec = await getBook(id)
-    let format: 'epub' | 'pdf' = rec?.format ?? 'epub'
-    let blob: Blob
+    if (opening) return
+    opening = true
     try {
-      blob = await readBookBlob(filePath)
-    } catch {
-      const url = entry?.downloadUrl ?? rec?.downloadUrl
-      if (!url) {
-        setStatus('讀不到這本書的本機檔案，請到線上書庫重新下載。', 'error')
-        return
-      }
-      setStatus('本機檔案讀不到，重新下載中…')
+      setStatus('開啟中…')
+      const rec = await getBook(id)
+      let format: 'epub' | 'pdf' = rec?.format ?? 'epub'
+      let blob: Blob
       try {
-        const fresh = await downloadBook(
-          {
-            id,
-            title: entry?.title ?? rec?.title ?? id,
-            authors: entry?.authors ?? rec?.authors ?? [],
-            downloadUrl: url,
-            coverUrl: entry?.coverUrl ?? rec?.coverUrl,
-          },
-          creds,
-        )
-        await renderLocal()
-        if (!fresh.filePath) throw new Error('重新下載後找不到檔案')
-        blob = await readBookBlob(fresh.filePath)
-        format = fresh.format ?? 'epub'
-      } catch (err) {
-        setStatus(`重新下載失敗：${err instanceof Error ? err.message : String(err)}`, 'error')
-        return
+        blob = await readBookBlob(filePath)
+      } catch {
+        const url = entry?.downloadUrl ?? rec?.downloadUrl
+        if (!url) {
+          setStatus('讀不到這本書的本機檔案，請到線上書庫重新下載。', 'error')
+          return
+        }
+        setStatus('本機檔案讀不到，重新下載中…')
+        try {
+          const fresh = await downloadBook(
+            {
+              id,
+              title: entry?.title ?? rec?.title ?? id,
+              authors: entry?.authors ?? rec?.authors ?? [],
+              downloadUrl: url,
+              coverUrl: entry?.coverUrl ?? rec?.coverUrl,
+            },
+            creds,
+          )
+          await renderLocal()
+          if (!fresh.filePath) throw new Error('重新下載後找不到檔案')
+          blob = await readBookBlob(fresh.filePath)
+          format = fresh.format ?? 'epub'
+        } catch (err) {
+          setStatus(`重新下載失敗：${err instanceof Error ? err.message : String(err)}`, 'error')
+          return
+        }
       }
+      setStatus('')
+      await deps.openReader(blob, id, format)
+    } finally {
+      opening = false
     }
-    setStatus('')
-    await deps.openReader(blob, id, format)
   }
 
   const showAssignOverlay = (bookId: string, bookTitle: string) => {
@@ -167,6 +182,7 @@ export async function showShelf(deps: ShelfDeps) {
         body.querySelectorAll<HTMLInputElement>('input[data-shelf]').forEach((cb) =>
           cb.addEventListener('change', async () => {
             await assignBookShelf(bookId, cb.dataset.shelf!, cb.checked)
+            await renderLocal()
           }),
         )
         body.querySelector('#assign-new-btn')?.addEventListener('click', async () => {
@@ -178,6 +194,7 @@ export async function showShelf(deps: ShelfDeps) {
           await saveShelves(createShelf(shelvesNow, name, shelf.id))
           await assignBookShelf(bookId, shelf.id, true)
           await render()
+          await renderLocal()
         })
       }
       void render()
@@ -246,13 +263,21 @@ export async function showShelf(deps: ShelfDeps) {
   }
 
   const removeLocal = async (rec: BookRecord) => {
+    const label = rec.title ?? rec.id
+    if (!window.confirm(`移除《${label}》？這會刪除本機檔案。`)) return
     setStatus('')
-    await deleteLocalBook(rec)
+    try {
+      await deleteLocalBook(rec)
+    } catch (err) {
+      setStatus(`移除失敗：${err instanceof Error ? err.message : String(err)}`, 'error')
+      return
+    }
     await renderLocal()
   }
 
   const renderLocal = async () => {
     const [all, shelves] = await Promise.all([getBooks(), loadShelves()])
+    if (session !== shelfSession) return
     const downloaded = all
       .filter((b) => b.filePath)
       .sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0))
@@ -325,6 +350,7 @@ export async function showShelf(deps: ShelfDeps) {
   let onlineEntries: OpdsEntry[] = []
   const renderOnline = async () => {
     const downloaded = new Set((await getBooks()).filter((b) => b.filePath).map((b) => b.id))
+    if (session !== shelfSession) return
     const list = app.querySelector<HTMLElement>('#online-list')!
     list.innerHTML = onlineEntries
       .map(
@@ -345,6 +371,7 @@ export async function showShelf(deps: ShelfDeps) {
         if (!entry) return
         if (entry.navUrl && !entry.downloadUrl) {
           feedStack.push(currentFeedUrl)
+          updateBar()
           try {
             await loadFeed(entry.navUrl, true)
           } catch (err) {
@@ -381,8 +408,10 @@ export async function showShelf(deps: ShelfDeps) {
   }
 
   const loadFeed = async (url: string, replace: boolean) => {
+    const mySeq = ++feedSeq
     setStatus('連線中…')
-    const feed: OpdsFeed = await fetchOpds(resolveUrl(url, base), creds)
+    const feed: OpdsFeed = await fetchOpds(resolveUrl(url, base), creds, base)
+    if (session !== shelfSession || mySeq !== feedSeq) return
     currentFeedUrl = url
     feedTitle = feedStack.length ? feed.title : ''
     updateBar()
@@ -390,6 +419,7 @@ export async function showShelf(deps: ShelfDeps) {
     shelfSearchUrl = feed.searchUrl
     onlineEntries = replace ? feed.entries : [...onlineEntries, ...feed.entries]
     await renderOnline()
+    if (session !== shelfSession || mySeq !== feedSeq) return
     app.querySelector<HTMLButtonElement>('#more-btn')!.hidden = !shelfNextUrl
     setStatus('')
   }
@@ -397,6 +427,7 @@ export async function showShelf(deps: ShelfDeps) {
   app.querySelector('#feed-back')!.addEventListener('click', async () => {
     const prev = feedStack.pop()
     if (!prev) return
+    updateBar()
     try {
       await loadFeed(prev, true)
     } catch (err) {
@@ -405,11 +436,17 @@ export async function showShelf(deps: ShelfDeps) {
   })
 
   app.querySelector('#more-btn')!.addEventListener('click', async () => {
-    if (!shelfNextUrl) return
+    const btn = app.querySelector<HTMLButtonElement>('#more-btn')!
+    if (loadingMore || !shelfNextUrl) return
+    loadingMore = true
+    btn.disabled = true
     try {
       await loadFeed(shelfNextUrl, false)
     } catch (err) {
       setStatus(`載入失敗：${err instanceof Error ? err.message : String(err)}`, 'error')
+    } finally {
+      loadingMore = false
+      btn.disabled = false
     }
   })
 

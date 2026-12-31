@@ -29,6 +29,20 @@ describe('sidePadding', () => {
     expect(sidePadding(412, 28)).toBeGreaterThanOrEqual(12)
     expect(sidePadding(0, 28)).toBe(0)
   })
+
+  test('keeps ink on the last line clear of the floating ball on a 674px MoMoBook', () => {
+    // The ball occupies ~14.4–54.4 CSS px at the right edge, so the gap from
+    // line ink to the viewport edge (pad + (pitch - fontSize)/2) must be >= 55.
+    const inkGap = (pad: number, fontSize: number) =>
+      pad + (fontSize * 1.9 - fontSize) / 2
+    // 28px already clears the ball: still exactly 11 centered lines, pad 44.
+    expect(sidePadding(674, 28)).toBe(44)
+    // 26px and 24px needed one fewer line to clear it.
+    expect(inkGap(sidePadding(674, 26), 26)).toBeGreaterThanOrEqual(55)
+    expect(inkGap(sidePadding(674, 24), 24)).toBeGreaterThanOrEqual(55)
+    for (let fontSize = 14; fontSize <= 32; fontSize++)
+      expect(inkGap(sidePadding(674, fontSize), fontSize)).toBeGreaterThanOrEqual(55)
+  })
 })
 
 describe('canTurn', () => {

@@ -32,12 +32,17 @@ let currentPrefs: ReaderPrefs | null = null
 let navScreen: NavScreen = 'settings'
 let shelfFeedDepth = 0
 let shelfNotice: { text: string; error?: boolean } | null = null
+// Invalidates async reader work when the visible screen changed (back press, new open).
+let screenToken = 0
 
 function takeNotice() {
   const n = shelfNotice
   shelfNotice = null
   return n
 }
+
+// Token of the reader flow that currently owns the native volume keys (null = unclaimed).
+let volumeOwner: number | null = null
 
 async function teardownReader() {
   closeOverlay()
@@ -46,6 +51,7 @@ async function teardownReader() {
   } catch {
     // native bridge unavailable
   }
+  volumeOwner = null
   try {
     currentReader?.destroy()
   } catch {
@@ -62,6 +68,7 @@ async function teardownReader() {
 }
 
 async function closeReader() {
+  screenToken++
   await teardownReader()
   try {
     await flushProgressSave()
@@ -72,9 +79,11 @@ async function closeReader() {
 }
 
 async function openReaderFor(blob: Blob, bookId: string, format: 'epub' | 'pdf') {
+  const token = ++screenToken
   try {
-    await showReader(blob, bookId, format)
+    await showReader(blob, bookId, format, token)
   } catch (err) {
+    if (token !== screenToken) return
     await teardownReader()
     shelfNotice = {
       text: `無法開啟這本書：${err instanceof Error ? err.message : String(err)}`,
@@ -105,11 +114,44 @@ function updateReaderBar() {
   set('#btn-volume', p.invertVolumeKeys ? '音量鍵反轉：開' : '音量鍵反轉：關')
 }
 
-async function showReader(blob: Blob, bookId: string, format: 'epub' | 'pdf' = 'epub') {
+async function showReader(blob: Blob, bookId: string, format: 'epub' | 'pdf', token: number) {
   navScreen = 'reader'
+  // Give up on an open whose screen is gone. Before we enabled the native
+  // volume keys we never touch them; a newer flow enables them itself.
+  const destroyIfStale = (h: ReaderHandle | PdfHandle): boolean => {
+    if (token === screenToken) return false
+    try {
+      h.destroy()
+    } catch {
+      // teardown best effort
+    }
+    return true
+  }
+  // Same, but after claiming the volume keys and enabling them: undo the
+  // enable only if this flow still owns them. If a newer reader claimed them,
+  // leave the native state to it.
+  const giveUpAfterEnable = async (h: ReaderHandle | PdfHandle): Promise<boolean> => {
+    if (token === screenToken) return false
+    if (volumeOwner === token) {
+      volumeOwner = null
+      try {
+        await setVolumeKeysEnabled(false)
+      } catch {
+        // native bridge unavailable
+      }
+    }
+    try {
+      h.destroy()
+    } catch {
+      // teardown best effort
+    }
+    return true
+  }
   const prefs = await loadReaderPrefs()
+  if (token !== screenToken) return
   currentPrefs = prefs
   const record = await getBook(bookId)
+  if (token !== screenToken) return
   const title = record?.title ?? bookId
 
   if (format === 'pdf') {
@@ -135,7 +177,7 @@ async function showReader(blob: Blob, bookId: string, format: 'epub' | 'pdf' = '
     const chrome = app.querySelector<HTMLElement>('#reader-chrome')!
     const label = app.querySelector<HTMLElement>('#pdf-page-label')!
     const { openPdf } = await import('./pdf')
-    currentPdf = await openPdf(host, blob, {
+    const pdf = await openPdf(host, blob, {
       initialPage: record?.pdfPage,
       onPage: (page, total) => {
         label.textContent = `${page} / ${total}`
@@ -147,7 +189,9 @@ async function showReader(blob: Blob, bookId: string, format: 'epub' | 'pdf' = '
         })
       },
     })
-    currentPager = currentPdf
+    if (destroyIfStale(pdf)) return
+    currentPdf = pdf
+    currentPager = pdf
     host.addEventListener('click', (ev) => {
       const ratio = ev.clientX / Math.max(1, host.clientWidth)
       if (ratio >= 1 / 3 && ratio <= 2 / 3) {
@@ -161,7 +205,10 @@ async function showReader(blob: Blob, bookId: string, format: 'epub' | 'pdf' = '
       isInverted: () => currentPrefs?.invertVolumeKeys ?? false,
       onPage: (turn) => void (turn === 'prev' ? currentPager?.prev() : currentPager?.next()),
     })
+    if (destroyIfStale(pdf)) return
+    volumeOwner = token
     await setVolumeKeysEnabled(true)
+    if (await giveUpAfterEnable(pdf)) return
     return
   }
 
@@ -197,19 +244,24 @@ async function showReader(blob: Blob, bookId: string, format: 'epub' | 'pdf' = '
   const toggleChrome = () => {
     chrome.style.display = chrome.style.display === 'none' ? '' : 'none'
   }
-  currentReader = await openBook(
+  const reader = await openBook(
     host,
     { blob, initialCfi: record?.cfi },
     prefs,
     (cfi, fraction) => void upsertProgress(bookId, cfi, fraction),
     { onToggleToolbar: toggleChrome },
   )
-  currentPager = currentReader
+  if (destroyIfStale(reader)) return
+  currentReader = reader
+  currentPager = reader
   await bindVolumeKeys({
     isInverted: () => currentPrefs?.invertVolumeKeys ?? false,
     onPage: (turn) => void (turn === 'prev' ? currentPager?.prev() : currentPager?.next()),
   })
+  if (destroyIfStale(reader)) return
+  volumeOwner = token
   await setVolumeKeysEnabled(true)
+  if (await giveUpAfterEnable(reader)) return
 
   const on = (id: string, fn: () => void | Promise<void>) =>
     app.querySelector(id)?.addEventListener('click', () => void fn())
@@ -310,7 +362,9 @@ async function showReader(blob: Blob, bookId: string, format: 'epub' | 'pdf' = '
 }
 
 function renderShelf() {
+  screenToken++
   navScreen = 'shelf'
+  shelfFeedDepth = 0
   void showShelf({
     openReader: openReaderFor,
     showSettings: renderSettings,
@@ -322,6 +376,7 @@ function renderShelf() {
 }
 
 function renderSettings() {
+  screenToken++
   navScreen = 'settings'
   closeOverlay()
   void showSettingsScreen({ showShelf: renderShelf })
