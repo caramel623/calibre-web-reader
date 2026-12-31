@@ -1,5 +1,10 @@
 import { describe, expect, test } from 'vitest'
-import { buildBookCss, type ReaderPrefs } from '../src/reader'
+import {
+  buildBookCss,
+  collectVerticalSelectors,
+  htmlHasNativeVerticalLayout,
+  type ReaderPrefs,
+} from '../src/reader'
 
 const base: ReaderPrefs = {
   vertical: true,
@@ -42,7 +47,45 @@ describe('buildBookCss', () => {
     expect(buildBookCss({ ...base, vertical: false })).not.toContain('text-indent: 2em')
   })
 
+  test('native vertical books preserve publisher p rules with a zero-specificity fallback', () => {
+    const css = buildBookCss(base, true)
+    expect(css).not.toContain('margin: 0 !important; text-indent: 2em;')
+    expect(css).toContain(':where(p) { margin: 0; text-indent: 2em; }')
+    expect(buildBookCss({ ...base, vertical: false }, true)).not.toContain(':where(p)')
+  })
+
   test('never uses a universal font-family selector (protects embedded-font books)', () => {
     expect(buildBookCss(base)).not.toMatch(/\*\s*\{[^}]*font-family/)
+  })
+})
+
+const detectNativeVertical = (html: string, ...css: string[]) =>
+  htmlHasNativeVerticalLayout(html, css.flatMap(collectVerticalSelectors))
+
+describe('native vertical book detection', () => {
+  test('detects authored vertical HTML or body rules and inline styles', () => {
+    const body = '<html><body><p>直排</p></body></html>'
+    expect(detectNativeVertical(body, 'html { writing-mode: vertical-rl; }')).toBe(true)
+    expect(detectNativeVertical(body, 'body { -webkit-writing-mode: vertical-rl; }')).toBe(true)
+    expect(
+      detectNativeVertical(
+        '<html><body class="vrtl"><p>直排</p></body></html>',
+        '.vrtl { -epub-writing-mode: vertical-rl; }',
+      ),
+    ).toBe(true)
+    expect(
+      detectNativeVertical('<html><body style="writing-mode: vertical-rl"><p>直排</p></body></html>'),
+    ).toBe(true)
+    expect(
+      detectNativeVertical(
+        '<html><head><style>body{writing-mode:vertical-rl}</style></head><body><p>直排</p></body></html>',
+      ),
+    ).toBe(true)
+  })
+
+  test('ignores vertical labels in an otherwise horizontal book', () => {
+    const body = `<html><body><p>${'正文'.repeat(50)}</p><span class="vlabel">直</span></body></html>`
+    expect(detectNativeVertical(body, '.vlabel { writing-mode: vertical-rl; }')).toBe(false)
+    expect(detectNativeVertical('<html><body><p>正文</p></body></html>', 'p { color: red; }')).toBe(false)
   })
 })

@@ -74,7 +74,53 @@ export function sanitizeBookHtml(html: string, mediaType?: string): string {
   return doc.documentElement.outerHTML
 }
 
-export function buildBookCss(prefs: ReaderPrefs): string {
+// Matches a CSS declaration or inline style that switches text to vertical.
+const VERTICAL_WRITING_MODE =
+  /(?:^|[;{\s])(?:-webkit-|-epub-|-ms-)?writing-mode\s*:\s*(?:vertical-rl|vertical-lr|tb-rl|tb)\b/i
+
+const stripCssComments = (css: string) => css.replace(/\/\*[\s\S]*?\*\//g, '')
+
+export function collectVerticalSelectors(css: string): string[] {
+  const selectors: string[] = []
+  for (const match of stripCssComments(css).matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+    if (!VERTICAL_WRITING_MODE.test(`;${match[2]}`)) continue
+    for (const part of match[1].split(',')) {
+      const selector = part.trim()
+      if (selector && !selector.includes('::')) selectors.push(selector)
+    }
+  }
+  return selectors
+}
+
+export function htmlHasNativeVerticalLayout(html: string, verticalSelectors: Iterable<string>): boolean {
+  const selectors = Array.from(verticalSelectors)
+  if (!selectors.length && !/writing-mode/i.test(html)) return false
+  const doc = new DOMParser().parseFromString(html, 'text/html')
+  const body = doc.body
+  if (!body) return false
+  const rootTextLength = body.textContent?.trim().length ?? 0
+  const matchesRoot = (el: Element) =>
+    el === doc.documentElement ||
+    el === body ||
+    (rootTextLength > 0 && (el.textContent?.trim().length ?? 0) >= rootTextLength * 0.8)
+  for (const el of [doc.documentElement, body, ...Array.from(body.children)]) {
+    const inline = el.getAttribute('style')
+    if (inline && VERTICAL_WRITING_MODE.test(`;${inline}`)) return true
+  }
+  const inlineSelectors = Array.from(doc.querySelectorAll('style')).flatMap((el) =>
+    collectVerticalSelectors(el.textContent ?? ''),
+  )
+  for (const selector of [...selectors, ...inlineSelectors]) {
+    try {
+      if (Array.from(doc.querySelectorAll(selector)).some(matchesRoot)) return true
+    } catch {
+      if (/(?:^|[\s>+~])(?:html|body)\b|:root/.test(selector)) return true
+    }
+  }
+  return false
+}
+
+export function buildBookCss(prefs: ReaderPrefs, nativeVertical = false): string {
   const t = THEMES[prefs.theme]
   return `${FONT_IMPORT}
 html { background: ${t.bg} !important; }
@@ -94,9 +140,12 @@ body {
 p {
   text-align: justify; orphans: 1; widows: 1;
   /* In vertical-rl, default p margins run sideways and break the line grid,
-     leaving lopsided left/right page margins. Indent like vertical type. */
-  ${prefs.vertical ? 'margin: 0 !important; text-indent: 2em;' : ''}
+     leaving lopsided left/right page margins. For a horizontal book forced
+     vertical, override them; a native vertical book keeps its own p rules,
+     with a zero-specificity fallback for paragraphs the book leaves unstyled. */
+  ${prefs.vertical && !nativeVertical ? 'margin: 0 !important; text-indent: 2em;' : ''}
 }
+${prefs.vertical && nativeVertical ? ':where(p) { margin: 0; text-indent: 2em; }' : ''}
 a { color: ${t.fg}; }
 img { max-inline-size: 100%; max-block-size: 100%; }
 `
@@ -151,6 +200,10 @@ export async function openBook(
   let destroyed = false
   let lastIndex = 0
   let lastChapterLabel = ''
+  // True once an authored stylesheet or chapter switches root-level text to
+  // vertical writing; horizontal books turned vertical by prefs keep override.
+  let nativeVertical = false
+  const verticalSelectors = new Set<string>()
 
   const applyInsets = (fontSize: number) => {
     const width = Math.floor(container.getBoundingClientRect().width)
@@ -246,15 +299,40 @@ export async function openBook(
     const file = new File([book.blob], 'book.epub', { type: 'application/epub+zip' })
     await el.open(file)
     configureRenderer(el.renderer)
-    el.renderer.setStyles(buildBookCss(currentPrefs))
+    el.renderer.setStyles(buildBookCss(currentPrefs, nativeVertical))
+    const markNativeVertical = () => {
+      if (nativeVertical) return
+      nativeVertical = true
+      el.renderer.setStyles(buildBookCss(currentPrefs, true))
+    }
     // Chapter iframes are sandboxed with allow-same-origin allow-scripts, so
     // chapter scripts, inline on* handlers and javascript: URLs run against the
     // parent page. Scrub them from each chapter document as foliate emits it.
+    // Also sniff authored vertical writing-mode so publisher p rules survive.
     const transformTarget = (el.book as unknown as { transformTarget?: EventTarget }).transformTarget
     transformTarget?.addEventListener('data', (ev) => {
       const d = (ev as CustomEvent<{ data?: unknown; type?: string }>).detail
-      if (d && typeof d.data === 'string' && /html|svg/i.test(d.type ?? ''))
-        d.data = sanitizeBookHtml(d.data, d.type)
+      if (!d) return
+      const type = d.type ?? ''
+      if (/css/i.test(type)) {
+        // foliate's own listener wraps CSS data in a Promise before ours runs.
+        const addSelectors = (css: string) => {
+          for (const selector of collectVerticalSelectors(css)) verticalSelectors.add(selector)
+        }
+        if (typeof d.data === 'string') addSelectors(d.data)
+        else if (d.data && typeof (d.data as Promise<unknown>).then === 'function')
+          void (d.data as Promise<unknown>).then((css) => {
+            if (typeof css === 'string') addSelectors(css)
+          })
+        return
+      }
+      if (typeof d.data !== 'string') return
+      if (/html/i.test(type)) {
+        if (!nativeVertical && htmlHasNativeVerticalLayout(d.data, verticalSelectors)) markNativeVertical()
+        d.data = sanitizeBookHtml(d.data, type)
+      } else if (/svg/i.test(type)) {
+        d.data = sanitizeBookHtml(d.data, type)
+      }
     })
     await el.init({ lastLocation: initialCfi, showTextStart: !initialCfi })
   }
@@ -330,7 +408,7 @@ export async function openBook(
         view?.close()
         await mount(cfi)
       } else {
-        view?.renderer.setStyles(buildBookCss(currentPrefs))
+        view?.renderer.setStyles(buildBookCss(currentPrefs, nativeVertical))
       }
     },
     toc() {
